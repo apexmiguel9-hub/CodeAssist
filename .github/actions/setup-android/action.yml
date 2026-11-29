@@ -1,0 +1,23 @@
+name: Set up Android SDK (fork)
+description: Accept licenses and install the packages this build needs, without the retired `tools` package.
+
+runs:
+  using: composite
+  steps:
+    - name: Install SDK packages
+      shell: bash
+      run: |
+        sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+        echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+        echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+        sdkmanager="$(ls -d "$sdk"/cmdline-tools/*/bin/sdkmanager "$sdk"/cmdline-tools/latest/bin/sdkmanager 2>/dev/null | sort -V | tail -1)"
+        if [[ -z "$sdkmanager" ]]; then
+          echo "no sdkmanager under $sdk/cmdline-tools" >&2
+          exit 1
+        fi
+        yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+        "$sdkmanager" --install \
+          "platform-tools" \
+          "platforms;android-36" \
+          "platforms;android-36.1" \
+          "build-tools;36.0.0"

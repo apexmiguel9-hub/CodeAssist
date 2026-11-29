@@ -78,9 +78,7 @@ jobs:
       # These modules are the Compose/AGP shells that CI_CORE_ONLY leaves out of the build, so this step turns
       # the full module set back on, and the shells need an Android SDK even to configure.
       - name: Set up Android SDK (the shells need one to configure)
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0"
+        uses: ./.github/actions/setup-android
 
       - name: Multiplatform suites (UI, preview interpreter, store, the model bridge)
         env:
@@ -170,9 +168,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0"
+        uses: ./.github/actions/setup-android
 
       - name: Disable Kotlin incremental compilation (CI)
         run: |
@@ -268,9 +264,7 @@ jobs:
       #    it the Android SDK — the Compose/Android plugins want one even to CONFIGURE. Same provisioning
       #    as the APK workflow.
       - name: Set up Android SDK (the shells need one to configure)
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0"
+        uses: ./.github/actions/setup-android
 
       # :model-bridge rides along here rather than in the framework job above for the same reason
       # :ide-ios does: it api-exposes :ide-ui-api's DTOs, so it is part of the shell set that CI_CORE_ONLY

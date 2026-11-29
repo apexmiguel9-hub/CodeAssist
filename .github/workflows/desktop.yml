@@ -47,9 +47,7 @@ jobs:
       # Only for configuring the build: the Compose/AGP shells :ide-core pulls in need an SDK at configure time.
       # The packaged app does not use it (the smoke test hides it).
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0"
+        uses: ./.github/actions/setup-android
 
       - name: Disable Kotlin incremental compilation (CI)
         run: |
@@ -167,9 +165,7 @@ jobs:
 
       # Only for configuring the build, as on Windows; the smoke test hides it.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0"
+        uses: ./.github/actions/setup-android
 
       # jpackage builds the .deb with dpkg-deb under fakeroot, and refuses to start without both.
       - name: Install the .deb tooling

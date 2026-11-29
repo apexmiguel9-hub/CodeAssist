@@ -45,9 +45,7 @@ jobs:
       # The CLI needs the Android SDK twice over: at configure time (the Compose/AGP shells :ide-core pulls
       # in) and at run time (aapt2, d8 and apksigner come out of build-tools).
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-36 platforms;android-36.1 build-tools;36.0.0"
+        uses: ./.github/actions/setup-android
 
       # Same as ci.yml: a one-shot CI build gains nothing from incremental compilation, and a restored
       # incremental cache can produce phantom "unresolved reference" errors after the classpath changes.
