@@ -119,10 +119,6 @@ private const val ACTION_BACKUP = "backup"
 /** Build Runtime page action: re-request the runtime notification permission (mirrors
  *  `BuiltInSettingsPages.BUILD_NOTIFICATIONS`). Needs the platform permission launcher, so it's handled here. */
 private const val ACTION_BUILD_NOTIFICATIONS = "buildNotifications"
-/** Build Runtime page action: grant shared-storage ("all files access") so projects live in
- *  `/storage/emulated/0/CodeAssist` (openable by other apps/CxxStudio). Mirrors
- *  `BuiltInSettingsPages.ALL_FILES_ACCESS`. Needs the platform permission launcher, so it's handled here. */
-private const val ACTION_ALL_FILES_ACCESS = "accessAllFiles"
 /** The ads on/off toggle is injected UI-side onto the Privacy page and routed to the [dev.ide.ui.ads.AdController]
  *  (persisted under its own `ads.enabled` pref), not the backend settings store — ads are a host concern the
  *  backend doesn't know about. [PRIVACY_PAGE_ID] mirrors `BuiltInSettingsPages.PRIVACY`. */
