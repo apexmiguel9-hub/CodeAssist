@@ -63,8 +63,9 @@ object ArtPatchPasses {
         // *shipping* the type instead: :ide-android dexes the real javax.swing.Icon from the JBR (see
         // generateSwingApiJar). Stripping it from bytecode (an earlier SwingIconArtPass) only made the marker
         // interfaces load, then broke verification of Icon-returning methods on stricter ART verifiers.
-        // Same instrumentation (scope = ALL) also reaches the dexed Eclipse jars, so an ecj fix rides here too.
-        EcjInputStreamArtPass(),  // InputStream.readAllBytes/readNBytes (API 33) absent on ART → shim call sites
+        // Same instrumentation (scope = ALL) also reaches the dexed Eclipse jars, so ecj and JGit fixes ride here.
+        EclipseStreamArtPass(),   // InputStream/OutputStream methods (API 33) absent on ART → shim call sites
+                                  // (ecj's parser tables, and every JGit config read, clone and init)
         // Same instrumentation reaches the merged IntelliJ-platform jar (:kotlin-compiler-deps).
         ClassValueArtPass(),      // MethodHandleCache extends java.lang.ClassValue (absent on ART) → shim superclass
         VarHandleArtPass(),       // VarHandle polymorphic calls VerifyError on strict ART → sun.misc.Unsafe shim
@@ -78,6 +79,16 @@ object ArtPatchPasses {
                                   // non-SDK field) fails on a strict device → NoClassDefFoundError: BoundedBuffer
                                   // from every bounded cache; first hit by KSP2's standalone AA. Reaches the
                                   // separate caffeine jar (scope = ALL), unlike the merged-jar passes above.
+        FastutilInterfaceDispatchArtPass(), // Android 12 ART dispatches PsiBuilder's IntSet.contains(int) to
+                                  // AbstractIntCollection.removeAll(Collection) -> SIGSEGV in instance-of (the
+                                  // top native crash, api 31/32 only) → shim the calls onto vtable dispatch
+        // Same instrumentation reaches the MCP SDK and Jackson 3 jars.
+        StringFormattedArtPass(), // String.formatted (API 34) in their exception messages → String.format
+        RecordReflectionArtPass(), // Class.isRecord/isSealed (API 34) in Jackson's introspection → "no": every
+                                  // record in the dex is one D8 desugared, for which the platform says no too
+        // Reaches the R8 jar dexed into the forked-VM asset (ArtPatchJarTask), which has no desugaring at all.
+        R8CollectionArtPass(),    // Collection.toArray(IntFunction) + ByteArrayOutputStream.toString(Charset)
+                                  // (API 33): every forked minify build failed below Android 13
     )
 
     /** True if any registered pass rewrites [classFqn]. */

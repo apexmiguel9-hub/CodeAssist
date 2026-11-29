@@ -1,90 +1,116 @@
-<div align="center">
-
 # CodeAssist
 
-**A lightweight, on-device IDE that edits *and builds* Android & Java projects — no laptop, no Gradle daemon.**
-
-[![CI](https://img.shields.io/github/actions/workflow/status/tyron12233/CodeAssist/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/tyron12233/CodeAssist/actions)
-[![Tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/tyron12233/CodeAssist/main/.github/badges/tests.json)](https://github.com/tyron12233/CodeAssist/actions)
-[![Benchmarks](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/tyron12233/CodeAssist/main/.github/badges/benchmarks.json)](#benchmarks)
-[![Release](https://img.shields.io/github/v/release/tyron12233/CodeAssist?display_name=tag&logo=github&sort=semver)](https://github.com/tyron12233/CodeAssist/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/tyron12233/CodeAssist/ci.yml?branch=main&label=CI)](https://github.com/tyron12233/CodeAssist/actions)
+[![Release](https://img.shields.io/github/v/release/tyron12233/CodeAssist?display_name=tag&sort=semver)](https://github.com/tyron12233/CodeAssist/releases)
 [![License](https://img.shields.io/github/license/tyron12233/CodeAssist)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/tyron12233/CodeAssist?style=flat&logo=github)](https://github.com/tyron12233/CodeAssist/stargazers)
-[![Forks](https://img.shields.io/github/forks/tyron12233/CodeAssist?style=flat&logo=github)](https://github.com/tyron12233/CodeAssist/network/members)
-[![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/y2gycT6pDW)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865F2)](https://discord.gg/y2gycT6pDW)
 
-<img src="docs/assets/01-ide-on-phone.png" alt="CodeAssist running on a phone" width="320" />
+CodeAssist is an IDE for Android that runs on Android. You can write Kotlin and Java, preview Compose and
+XML layouts, and build, sign and install APKs on the phone itself, without a computer or a remote build
+server. A desktop version for Windows and Linux is built from the same code.
 
-</div>
+<p align="center">
+  <img src="docs/assets/screen-01-hero.png" width="240" alt="Editor" />
+  <img src="docs/assets/screen-02-compose-preview.png" width="240" alt="Compose preview" />
+  <img src="docs/assets/screen-04-build-apk.png" width="240" alt="Building an APK" />
+</p>
 
-## What is CodeAssist?
+## Features
 
-CodeAssist is an extensible IDE framework that runs **entirely on device** (Android/ART) and edits and
-builds Android/Java projects **without hosting Gradle**. A full Gradle runtime is too heavy for a phone,
-so CodeAssist models projects itself, mimics Gradle's incremental task engine without the Gradle daemon,
-and drives the Android toolchain (aapt2, D8/R8, apksigner) directly.
+- Kotlin and Java editing: completion, auto-import, errors as you type with quick fixes, go to
+  definition/implementation, reformat and optimize imports.
+- Android XML completion and validation for layouts, manifests and resource files.
+- Compose `@Preview` functions render next to the code and update as you edit. XML layouts preview too,
+  including your own custom views.
+- Builds run on the device: aapt2, kotlinc, ecj, D8/R8 and apksigner. Builds are incremental. Output can
+  be a debug APK, or a release APK or App Bundle signed with your own key.
+- Multi-module projects, build variants, ViewBinding, AIDL, KSP (Room, Hilt) and Firebase's
+  `google-services.json`.
+- Dependencies from Maven Central, Google's Maven repository, and local JAR and AAR files.
+- Import an existing Gradle project, or export a project as a Gradle project to open in Android Studio.
+- Git: clone, commit, branch, merge, stash and push. With a GitHub sign-in you can clone private
+  repositories and open pull requests.
+- An optional AI coding agent that uses your own API key (Anthropic, Gemini, OpenAI or OpenRouter).
+- Plugins can add languages, build steps, tool windows and project templates. C/C++ (NDK) support is a
+  separate plugin.
 
-It is designed to be **lightweight**:
+## Limitations
 
-- **No Gradle daemon.** Projects are a declarative model compiled into an incremental task DAG with
-  fingerprint up-to-date checks and a persistent cache — Gradle's good ideas, none of its weight.
-- **Flat-memory indexing.** Library/SDK symbol indices are disk-backed immutable segments queried in
-  place through a bounded block cache, so heap stays flat regardless of index size.
-- **Fast, incremental everything.** Editing one file re-runs only the affected build tasks; completion
-  and analysis reuse a cached compilation environment instead of rebuilding it per keystroke.
-- **On-device toolchain.** Pure-Java tools (Eclipse JDT/ecj, D8/R8, apksigner) run in process; native
-  aapt2 is invoked as a subprocess.
+- CodeAssist does not run Gradle. Build scripts are read when a project is imported (dependencies,
+  version catalogs, the common `android {}` options), but Gradle plugins and custom build logic are not
+  executed.
+- Only the bundled Kotlin compiler plugins are available: Compose, kotlinx.serialization and Parcelize.
+- Kotlin support is newer than Java support and has more rough edges.
+- Large projects are slow to index and build on phones with little RAM.
 
-It ships with a Compose Multiplatform UI and both desktop and Android launchers.
+If something you need is missing, open an issue. It helps to know what people are trying to build.
 
-### Highlights
+## Download
 
-- ☕ **Java code intelligence** — error-tolerant parsing, ranked completion, diagnostics, and quick-fixes
-  powered by Eclipse JDT.
-- 🟪 **Kotlin completion (beta)** — full Kotlin code completion on device, tuned to the same ranked
-  experience as Java. [How it works →](docs/kotlin-completion.md)
-- 🧩 **Block editing** — project any Java file into a Scratch-style block tree and edit it there; changes
-  write back to the source byte-for-byte. [How it works →](docs/block-editing.md)
-- 📐 **Android XML assist** — tag, attribute, and resource completion for layouts/manifests with live
-  validation.
-- 📦 **Real APK builds on device** — resolve, compile, dex, package, sign, and install — no laptop.
-- 🔌 **Extensible everywhere** — module types, build systems, language backends, analyzers, quick-fixes,
-  and more all plug in through extension points.
+- [GitHub Releases](https://github.com/tyron12233/CodeAssist/releases): the Android APK, and the desktop
+  builds for Windows and Linux.
+- [Google Play](https://play.google.com/store/apps/details?id=com.tyron.code)
 
-## Screenshots
+The Play build and the GitHub APK are signed with different keys, so one can't be installed over the
+other.
 
-|  |  |
-|---|---|
-| <img src="docs/assets/01-ide-on-phone.png" width="380" alt="A real IDE on your phone" /> | <img src="docs/assets/02-java-completion.png" width="380" alt="Java completion" /> |
-| **A real IDE, on your phone** — write, navigate, and build end to end. | **Completion that knows your code** — precise, ranked JDT suggestions with signatures and docs. |
-| <img src="docs/assets/06-kotlin-completion.png" width="380" alt="Kotlin completion" /> | <img src="docs/assets/03-block-editing.png" width="380" alt="Block editing" /> |
-| **Kotlin completion (beta)** — the same calm, ranked experience as Java. | **Edit as code, or as blocks** — a live projection of the same source, byte-for-byte. |
-| <img src="docs/assets/04-build-apk.png" width="380" alt="Build APKs on device" /> | <img src="docs/assets/05-command-palette.png" width="380" alt="Command palette" /> |
-| **Build real APKs, on device** — resolve, compile, dex, package, sign, install. | **Jump anywhere, instantly** — one input for commands, files, and symbols. |
-| <img src="docs/assets/07-xml-completion.png" width="380" alt="Android XML completion" /> | <img src="docs/assets/08-compose.png" width="380" alt="Built on Jetpack Compose" /> |
-| **Layouts, fully assisted** — Android XML completion with live validation. | **Built on Jetpack Compose** — a native Compose UI throughout. |
+## How it works
 
-## Block editor
+Gradle is too heavy to run on a phone, so CodeAssist keeps its own project model. Each module's build is a
+graph of tasks with up-to-date checks, much like Gradle's, and the tasks call the Android tools directly
+instead of going through the Android Gradle Plugin. Changing one file only re-runs the tasks that depend
+on it.
 
-Any Java file can be projected into interlocking, typed blocks — and edited there. The block tree is a
-**live projection of the same DOM the code editor uses**, so the two views never drift; a block edit
-compiles to the smallest possible source edit, leaving every untouched line and comment intact.
+Java analysis uses Eclipse JDT. Kotlin uses the Kotlin compiler's parser with CodeAssist's own analysis on
+top, so completion doesn't have to start a full compiler session on every keystroke. Symbol indexes for
+libraries and the Android SDK are stored on disk and read in place, which keeps memory use flat as
+projects grow.
 
-<div align="center">
-<img src="docs/assets/block-editor.png" width="280" alt="Structured block projection" />
-&nbsp;&nbsp;&nbsp;
-<img src="docs/assets/block-editor-puzzle.png" width="280" alt="Scratch-style puzzle blocks" />
-</div>
+Compose previews don't install anything. The project's compiled code runs in a bytecode interpreter
+inside the IDE, against the real Compose runtime.
 
-Typed value sockets (Scratch-style shapes for boolean/number/string/type), inline completion inside
-sockets, palette search, and drag-and-drop all map back to the same surgical projection pipeline.
-[Read how the projection and edit round-trip work →](docs/block-editing.md)
+More detail is in [docs/architecture.md](docs/architecture.md), and the full list of documents is in
+[docs/README.md](docs/README.md).
 
-## Benchmarks
+## Building from source
 
-CodeAssist tracks completion quality, editor latency, indexing, and build performance against committed
-baselines (a `regressionTest` suite that fails CI on a quality regression). The numbers below regenerate
-on each release.
+You need JDK 17 or newer (CI uses JDK 25). The Android SDK is only needed for the full build.
+
+```sh
+# Core modules only: plain JVM, no Android SDK needed
+CI_CORE_ONLY=true ./gradlew check
+
+# Everything, including the Compose UI and the Android app
+./gradlew build
+
+# Run the desktop IDE
+./gradlew :ide-desktop:run
+
+# Build the Android app
+./gradlew :ide-android:assembleDebug
+```
+
+## Project layout
+
+```
+platform/      core services with no IDE-specific knowledge; everything depends on it
+lang/          the language SPI, indexes, analysis, and the Java/Kotlin/XML backends
+build-system/  the incremental task engine and the JVM build pipelines
+run/           running project code on device: interpreter, bytecode VM, AWT/Swing
+android/       Android support: facets, variants, SDK data, layout preview
+services/      dependencies, version control, the project store, analytics, the AI agent
+plugins/       the plugin SPI and the host that loads plugins
+app/           the Compose UI and the Android, desktop and command-line launchers
+tools/         test harnesses
+```
+
+Gradle project paths are flat (`:lang-kotlin` lives in `lang/lang-kotlin`); `settings.gradle.kts` maps
+them. [docs/modules.md](docs/modules.md) describes each module.
+
+## Tests and benchmarks
+
+Completion quality, editor latency, indexing and build performance are checked against committed
+baselines by the `regressionTest` tasks. The numbers below are regenerated on each release.
 
 <!-- AUTOGEN:benchmarks:START -->
 | Area | Metric | Result |
@@ -95,100 +121,32 @@ on each release.
 | Symbol **index** query | prefix / fuzzy | ~4.4 µs / ~56 ns |
 <!-- AUTOGEN:benchmarks:END -->
 
-**What the metrics mean**
-
-- **recall** — fraction of cases where the expected completion appears in the list at all.
-- **top-1 / top-5** — fraction where the expected item is ranked first / within the first five.
-- **MRR** (mean reciprocal rank) — average of `1 / rank` of the expected item; `1.0` means it is always
-  first.
-- **latency** — wall-clock time to compute completion at a keystroke (recorded on the maintainer's
-  machine, so treat as indicative; quality metrics are deterministic across machines).
-- **incremental tasks** — how many build tasks re-run after a single-file edit; fewer means more precise
-  incrementality.
-
-## Tests
+Recall is how often the expected item appears in the completion list at all, top-1 how often it is
+first, and MRR the average of 1/rank. Latency is measured on the maintainer's machine, so treat it as a
+rough figure.
 
 <!-- AUTOGEN:tests:START -->
-**2766** tests passing across **454** suites · 0 failing · 2 skipped (framework / `CI_CORE_ONLY`).
+**2628** tests passing across **443** suites · 0 failing · 6 skipped (framework / `CI_CORE_ONLY`).
 <!-- AUTOGEN:tests:END -->
 
-The badges and the numbers in this section are regenerated automatically on each release (see
-[`.github/workflows/update-readme.yml`](.github/workflows/update-readme.yml)).
+## Contributing
 
-## Documentation
+Bug reports and pull requests are welcome. For anything larger than a small fix, open an issue first so
+we can agree on the approach. Before sending a pull request, run `CI_CORE_ONLY=true ./gradlew check`; it
+is what CI runs.
 
-| Doc | What's in it |
-|---|---|
-| [docs/architecture.md](docs/architecture.md) | Project model, the two graphs, build abstraction, concurrency model. |
-| [docs/modules.md](docs/modules.md) | The module map and responsibilities. |
-| [docs/extension-points.md](docs/extension-points.md) | Extension points and the language-backend SPI. |
-| [docs/language-support.md](docs/language-support.md) | DOM, completion, the language backends, indexing, analysis, block editing. |
-| [docs/kotlin-completion.md](docs/kotlin-completion.md) | How on-device Kotlin completion works. |
-| [docs/block-editing.md](docs/block-editing.md) | How the projectional (block) editor works. |
-| [docs/build-system.md](docs/build-system.md) | The task engine, the native pipelines, Gradle compat. |
+Plugin authors should start with [docs/writing-plugins.md](docs/writing-plugins.md).
 
-## Module layout
-
-Dependencies point downward only (acyclic). Platform modules carry no domain knowledge; domain behavior
-is contributed through extension points.
-
-```
-platform-core            no domain knowledge; depended on by all
-  └─ vfs-api
-       └─ project-model-api
-            ├─ build-api
-            └─ language-api
-deps-api / index-api / analysis-api / block-api  → the layers above
-ide-ui (Compose UI) ← ide-core (engine→UI bridge) ← ide-desktop, ide-android
-```
-
-The full table — every module, its packages, and its responsibility — is in
-[docs/modules.md](docs/modules.md).
-
-## Building
-
-The build uses the Gradle wrapper and a JDK 17+ (developed against the JetBrains Runtime).
-
-```sh
-# Core framework only (pure JVM; no Android SDK or Compose shells needed)
-CI_CORE_ONLY=true ./gradlew check
-
-# Full build, including the Compose UI and Android launcher (requires the Android SDK)
-./gradlew build
-
-# Run the desktop IDE
-./gradlew :ide-desktop:run
-
-# Assemble the Android launcher
-./gradlew :ide-android:assembleDebug
-```
-
-The regression suite (completion quality, latency, allocation, and build-at-scale) is opt-in and runs
-via the `regressionTest` tasks against committed JSON baselines.
-
-## Conventions
-
-- IDs are `@JvmInline value class` wrappers — no stringly-typed APIs.
-- Open-ended classifications (`NodeKind`, `BuildSystemId`, `LanguageId`) are string-backed value classes
-  so plugins can extend them; closed sets (`DependencyScope`, `SymbolKind`) are enums.
-- Long-running entry points are `suspend` and run under the read/write-lock discipline; model and DOM
-  access happens inside read/write actions.
-- Mutation is transactional: stage on a `*Transaction`/`Modifiable*`, then `commit()`.
-- Editor features target the neutral `DomNode`/`Symbol`/`Scope`, never a backend's native types.
+For questions and discussion, join the [Discord server](https://discord.gg/y2gycT6pDW).
 
 ## License
 
-CodeAssist is free software licensed under the **GNU General Public License v3.0 or later**
-(`GPL-3.0-or-later`). See [LICENSE](LICENSE).
+CodeAssist is licensed under the GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
 
-## Install
+The plugin SPI modules (`plugin-api`, `plugin-ui-api`, `platform-core`, `vfs-api`, `project-model-api`,
+`language-api`, `index-api`, `analysis-api` and `build-api`, published under `io.github.tyron12233`) also
+carry the Classpath exception (see [LICENSE-EXCEPTION](LICENSE-EXCEPTION)), so a plugin compiled against
+them can use any license.
 
-- **Google Play** — testing track (signed via Play App Signing).
-- **F-Droid / IzzyOnDroid** — built from this repo, signed with the project's own key. See
-  [docs/fdroid-izzyondroid.md](docs/fdroid-izzyondroid.md). (The IzzyOnDroid and Play builds have
-  different signatures and cannot update across stores.)
-
-## Community
-
-Join the **[CodeAssist Discord](https://discord.gg/y2gycT6pDW)** to chat, get help, report bugs, and
-share what you build.
+The license covers the code, not the name. A modified build needs its own name, icon and application id: see
+[TRADEMARKS.md](TRADEMARKS.md).

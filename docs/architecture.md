@@ -129,6 +129,14 @@ executable script — there is no script interpreter on the sync path. Derived s
 indices, resolved dependencies) lives under a disposable `caches/` directory. Writes go to a temp file
 and are atomically renamed, so a model file is never left half-written.
 
+Loading is fault-isolating rather than all-or-nothing, because the files can be damaged from outside the
+IDE: on-device projects live in browsable external app storage, so a module directory can be deleted or
+moved while `workspace.json` still lists it. A module whose `module.toml` is missing or unparsable is left
+out of the model and reported, and so is an unreadable project entry; the derived workspace tables
+(`libraries.json`, `sdks.json`) fall back to empty and are rebuilt. Nothing damaged is rewritten, so a file
+that failed to parse stays on disk exactly as it is and can be repaired by hand. Only a missing or
+unparsable `workspace.json`, or a schema version from a newer build, fails the open outright.
+
 In gradle-compat mode the truth lives in the Gradle files; the framework holds only a derived model
 snapshot and caches.
 
@@ -155,13 +163,15 @@ both levels, bounded by device-aware limits. A `CoordinationPolicy`
 
 The design separates three concerns that a typical build tool bundles together:
 
-- **The `BuildSystem` SPI** — a stable contract the rest of the IDE talks to (`sync`, `supports`,
-  `createBuildGraph`, `tasks`).
+- **The `BuildSystem` SPI**: a stable contract the rest of the IDE talks to (`supports`,
+  `createBuildGraph`, `tasks`, `runTasks`/`actionFor`). Reading a project model out of a foreign build
+  system's files is a separate SPI (`ProjectImporter`), and build logic can be contributed to any graph
+  through `BuildPlugin`.
 - **A generic incremental task engine** — a DAG of tasks, each declaring typed inputs and outputs,
   executed only when fingerprints change, with results restorable from a cache. This engine is
   build-system-agnostic.
-- **Implementations** — the native build system (Java and Android pipelines) and a Gradle
-  compatibility importer.
+- **Implementations**: the native build system (Java and Android pipelines), plus contributed build logic,
+  importers, and build systems from plugins.
 
 The task engine is the durable idea: a build is a DAG of tasks with typed inputs/outputs, up-to-date
 checking by fingerprint, and a persistent cache. Editing one file re-runs only the affected subgraph.

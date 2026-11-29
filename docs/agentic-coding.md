@@ -164,6 +164,32 @@ delay. The classifier therefore treats a 429 / `resource_exhausted` as a retryab
 the non-retryable `QUOTA` verdict for narrow true-billing signals (`insufficient_quota`, spent credit
 balance) — so a per-minute limit auto-retries instead of surfacing a dead-end "billing exhausted" message.
 
+### Quotas, free tiers and pacing
+
+Why a fresh Gemini key used to fail on its first message: the default model was `gemini-2.5-pro`, and Google
+took 2.5 Pro off the free tier entirely (its free limit is 0) and later closed the 2.5 family to new
+projects. Three changes follow from that.
+
+- **Model choice.** `LlmProvider.preferredModel(available)` lets a provider pick from the account's live model
+  list; Gemini picks the newest plain `gemini-X.Y-flash` (`GeminiModels.newestFlash`), which is what a free
+  key can use. The backend uses it when the user has not picked a model, and picks are stored per provider
+  (`settings.ai.model.<provider>`), so switching provider no longer carries the old provider's model id.
+- **Which quota tripped.** `LlmErrors.quotaInfo` reads Google's `QuotaFailure` detail (`quotaId`, `quotaValue`)
+  and refines a 429 into `MODEL_NOT_ON_PLAN` (limit 0), `DAILY_LIMIT` (a per-day quota) or `RATE_LIMIT` (per
+  minute). Only the last clears by waiting. For the first two the chat offers a one-tap "Use <model>" that
+  switches and re-runs the turn.
+- **Waiting instead of failing.** A per-minute `RATE_LIMIT` is not retried silently in the transport any more.
+  `AgentLoop` waits it out (up to 2 minutes, at most 6 times a turn), emitting `AgentEvent.Waiting` so the chat
+  shows a countdown the user can cancel, and resends the same request when nothing had streamed yet.
+  `RequestPacer` keeps the next minute under the limit before a request is sent: it uses the configured
+  `settings.ai.rpm` / `settings.ai.tpmK`, else what a quota error stated, else the rate that was in flight when
+  it tripped. One pacer per key + model, shared across conversations.
+
+Request correctness on Gemini 3: it takes `thinkingConfig.thinkingLevel` and rejects `thinkingBudget` (2.5 is
+the reverse), so the builder sends whichever the model's generation takes. `maxOutputTokens` caps thinking and
+answer together, so the reasoning allowance is added on top of `maxTokens`. Search grounding next to function
+declarations is a Gemini 3 capability; on 2.x it is only sent on a request with no client tools.
+
 ## Tools and the engine seam
 
 Tool implementations call the project only through `AgentWorkspace`, which `ide-core` implements over
@@ -213,6 +239,24 @@ written through a `SecretStore` seam. The default implementation persists to the
 encrypted-at-rest implementation (Android EncryptedSharedPreferences, desktop keychain) is a later
 drop-in behind the same interface. The key field renders masked.
 
+### Backup keys
+
+Each provider, the custom gateway included, takes any number of backup keys after its main key
+(`settings.ai.<keyField>.backups`, one per line; edited in the key manager). `AgentBackend` wraps the
+provider's client in a `KeyFailoverClient` over an `ApiKeyPool` (agent-impl `KeyFailover.kt`):
+
+- Each request goes to the first key, in the user's order, that is not sitting out. Failover, not round robin:
+  a primary key is always preferred once it is usable again.
+- A refusal before any output (`RATE_LIMIT`, `DAILY_LIMIT`, `QUOTA`, `MODEL_NOT_ON_PLAN`, `AUTH`) benches that
+  key and resends the same request on the next one. A rate limit benches it for the provider's retry delay
+  (60s if none); a daily, billing or plan limit for an hour; a rejected key until the keys are edited. Other
+  errors would fail on every key and pass straight through, and nothing is resent once output has streamed.
+- When every key is out, a short rate limit on the first key back comes back as one `RATE_LIMIT` carrying
+  that wait, so `AgentLoop` waits it out as usual. Otherwise the turn fails with "All N API keys for this
+  provider are unavailable (...)", counting the keys by reason.
+- One pool per provider + model + key list, kept for the session, so benched keys stay benched across loop
+  rebuilds. With one key the client is a pass-through and errors are unchanged.
+
 ## Chat UI
 
 `AgentService` (added to `IdeBackend`) exposes `chatState: StateFlow<AgentChatState>`, `send`, `stop`,
@@ -228,6 +272,49 @@ the design tokens: glass message surfaces, a gradient sparkle accent, a shimmer 
 glowing pill composer, and a token-by-token streaming reveal. All user-facing strings are `chat_*`
 keys in `strings.xml`.
 
+### Attachments, mentions, plans, sessions and undo
+
+- **Images.** `ContentPart.Image` (base64) rides in user turns and in tool results
+  (`ToolResultPart.images`, `ToolExecutionResult.images`). Anthropic puts it in the block or `tool_result`;
+  Gemini as `inline_data` (after the `functionResponse` parts); OpenAI as an `image_url` data URL, with tool
+  images in a user message right after the tool results (a `tool` message is text-only there). The composer's
+  attach menu picks an image through `FileActions.pickFile`; `prepareImageAttachment` scales it to a 1568 px
+  long edge and re-encodes it as JPEG when it is large. The menu also offers the camera
+  (`FileActions.takePhoto`, Android `TakePicture` into a FileProvider cache path) and the clipboard
+  (`FileActions.pasteImage`: Android clip URIs, desktop AWT pixels or a copied image file); Ctrl/Cmd+V in the
+  composer pastes an image when the clipboard holds one and leaves text paste alone otherwise. The
+  `view_image` tool lets the agent look at an image file in the project. The compactor drops images from stale
+  tool results with the rest of their bulk.
+- **Preview screenshots.** `screenshot_preview` returns a PNG of the Compose or XML layout preview on screen.
+  Each pane applies `rememberPreviewCapture`, which records its drawing into a Compose `GraphicsLayer` and
+  registers with the process-global `PreviewSnapshots` while composed; the engine asks it through
+  `AgentWorkspace.previewScreenshot`. One path covers a frame streamed from the preview process and an
+  in-process composition. It only sees a preview the user has open; the tool says so when none is.
+- **Files, selections and mentions.** `AgentService.attach` queues `UiAgentAttachment`s for the next message.
+  A FILE or SELECTION goes to the model as a tagged `<file>` / `<selection>` block ahead of the question, with
+  path and line range. Typing `@` in the composer completes a project file (`mentionCandidates`), and each
+  `@path` naming a project file attaches it. The engine action `agent.askAboutSelection` ("Ask AI", editor
+  menu and command palette) attaches the selection (or the whole file) and opens the chat: a `Navigate` effect
+  whose target is a RIGHT tool-window id now opens that panel.
+- **Plan.** The `todo_write` tool replaces the agent's checklist; its `ToolExecutionResult.event`
+  (`AgentEvent.TodosUpdated`) is forwarded by the loop and pinned above the composer.
+- **Diffs and undo.** Mutating tools may implement `AgentTool.preview`, so an ASK_EACH prompt shows the diff
+  (create/write/edit do). `CheckpointWorkspace` wraps the workspace for chat tools: it snapshots each target
+  before a write, per turn (the first touch of a path in a turn) and per call. After a mutating call the loop
+  emits `AgentEvent.FilesChanged`, shown as collapsible diffs (`LineDiff`, a Myers line diff) on the tool row.
+  "Undo changes" on a user message (or `/undo`) reverts that turn and every later one; a project-wide
+  `rename_symbol` and `add_dependency` cannot be snapshotted, and the revert report says so. The model is told
+  about a revert in a `<system-reminder>` on the next message. The MCP server has its own tool set over the
+  raw workspace, so an external client's edits are never filed under a chat turn.
+- **Sessions.** `AgentSessionStore` writes each conversation to `<project>/.platform/agent/sessions/<id>.json`
+  after every turn: the transcript as shown, plus the model-side history (`ConversationCodec`). The history
+  button resumes or deletes one; a resumed session drops replayed reasoning blocks.
+- **Slash commands.** `/clear`, `/compact` (the model summarizes the conversation, which then replaces the
+  history), `/init` (writes an AGENTS.md), `/undo`, `/resume` and `/model`. Changing a setting or the model no
+  longer drops the conversation: `resetLoop` only forces a rebuild, and the rebuild carries the history.
+- **Project instructions** (AGENTS.md / CLAUDE.md) now ride in the cached system prefix rather than the
+  per-turn context, where they were re-sent at full price on every request.
+
 ## System prompt
 
 `SystemPrompt` grounds the agent as CodeAssist and states the platform's real shape and limits: an
@@ -236,6 +323,91 @@ forked JVM), the build system is native (no hosted Gradle), and the runtime is A
 for user code, no `invokedynamic` bootstrap, minSdk floor). It lists the available tools and the active
 permission mode, then appends live project context (modules, the active file, current diagnostics),
 kept after the stable prefix so the grounding stays cache-friendly.
+
+## Connections: MCP servers and skills
+
+Users give the agent more tools by connecting MCP servers, and more know-how by installing skills. Both are
+managed on the chat's **Connections** page (chat menu, or `/mcp` / `/skills`).
+
+**Where they live.** App-wide servers are in `<shared root>/agent/mcp.json`. A project's servers are in
+`.codeassist/mcp.json`, plus the `.mcp.json` that Claude Code and Cursor read. All of these use the same
+`mcpServers` format (`McpServerConfig`), so an existing config works unchanged. A project server hides an
+app-wide one with the same name. Skills live in `<shared root>/agent/skills/<name>/SKILL.md`, and in a
+project under `.codeassist/skills/` and `.claude/skills/` (the Agent Skills format: YAML front matter with
+`name` and `description`). Sign-ins are kept in `<shared root>/agent/mcp-auth.json`.
+
+**Client (`agent-mcp`, package `dev.ide.agent.mcp.client`).** This is our own coroutine client, not the
+SDK's, because the SDK's HTTP transports use `java.net.http`, which Android lacks. `McpClient` does the
+handshake, `tools/list` (paginated) and `tools/call`, answers `ping`, and declares no client capabilities.
+
+Transports:
+- Streamable HTTP (OkHttp; JSON or event-stream answers; session id). It falls back to the legacy HTTP+SSE
+  transport when the POST is refused with a 4xx.
+- Legacy HTTP+SSE.
+- stdio, desktop only. It runs through the login shell so `npx` and `uvx` resolve on a Dock-launched app's
+  bare PATH.
+
+`McpManager` keeps the live set in step with the config, connects in the background, renames tools to
+`mcp__<server>__<tool>`, and maps errors to a per-server status. It retries a call only when the server
+provably did not run it (an expired session, or credentials refused up front), so a mutating tool never
+runs twice.
+
+**Schemas.** Third-party schemas are cut down to the subset every provider accepts (`McpSchemas.normalize`:
+`$ref` inlined, type arrays reduced, unknown keywords dropped). Anthropic's strict mode is applied only to
+schemas written for it (`AnthropicProvider.strictToolNames`). An MCP tool is mutating unless the server
+marks it `readOnlyHint`, so it goes through the same permission prompt as a file edit.
+
+**OAuth (`McpOAuth`).** This follows the MCP authorization spec:
+1. Protected-resource metadata (RFC 9728) from the 401's `WWW-Authenticate`, or from the well-known paths.
+2. Authorization-server metadata (RFC 8414 / OIDC).
+3. Dynamic client registration (RFC 7591) per sign-in, because the loopback port changes.
+4. Authorization-code grant with PKCE S256 and `resource` (RFC 8707). The redirect comes back to a
+   `LoopbackRedirectListener`, the same way as OpenRouter's sign-in.
+5. Tokens are refreshed before they expire, and once more on a 401.
+
+A server that cannot register clients dynamically is used with a header token instead.
+
+**Trust.** A server from a project file can run a command or reach any URL, and a cloned repository is not
+the user's own choice. So it stays `UNTRUSTED` until the user approves it. Approval is keyed by the
+server's URL or command, so pointing it somewhere else needs approving again. Servers added through the
+app are approved as they are saved.
+
+**Prompt.** The tool list in the system prompt names only the built-in tools, plus one line explaining
+`mcp__` tools. Enabled skills are listed by name and description; the body loads on demand through the
+`skill` tool. The servers' `instructions` are included, bounded, as `<mcp-server-notes>`. All of this sits
+in the cached prefix and changes only when a connection or skill changes.
+
+**Code.** `AgentConnections` (ide-core) and `AgentConnectionsSheet` (agent-ui). Tests: `McpClientTest`
+(real Streamable HTTP and stdio servers, fake SSE and OAuth servers), `AgentSkillsTest`,
+`StrictToolsTest`, `AgentConnectionsTest`, and the `ConnectionsSnapshot` renders.
+
+## AI home tab
+
+The home screen's middle tab, drawn as a raised, highlighted button. Its slot is generic: the agent plugin fills it
+through `UiContributionScope.homeTab(HomeTabContribution(AI, …))` (`HomeTabRegistry`), so the shell never
+depends on the agent UI. The tab appears only when the slot is filled (it isn't on iOS).
+`HomeTabContext` gives the tab ways into the project: the editor, a file, and the same Run as the editor's
+button.
+
+The tab (`AgentHomeTab`) has a landing view and a chat view:
+- **Landing:** a "What do you want to build?" prompt with idea chips; the user's recent projects with
+  one-tap actions (explain, fix build errors, add a screen, ask anything); recent chats from every project.
+- **Chat:** the normal `ChatDrawer`, with a back arrow, the project's name, and Run / Open in editor.
+
+**Projects open in the background.** Any project open (a bumped `projectEpoch`) normally jumps the app to the
+editor. That jump is skipped while the AI tab is showing (`CodeAssistAppState`), so the user stays in the
+chat.
+
+**New app.** `AgentService.startNewApp()` starts a conversation in which the agent has only
+`list_project_templates`, `create_project` and `ask_user` (`NewAppTools`), plus a prompt section that tells it
+to clarify, pick a template, create the project and then build it. `create_project` runs the same
+`ProjectService.createProject` as the gallery, filling the template's settings from the app name (the
+package is derived) and the defaults. From the next step on, the same conversation has every tool in the
+new project. Nothing is saved before the project exists.
+
+**Recent chats.** Conversations stay in their projects. `AgentRecentChats` keeps an app-wide index in
+`<shared root>/agent/recent-chats.json`, written whenever a conversation is saved; entries whose
+conversation is gone are dropped.
 
 ## Extensibility
 

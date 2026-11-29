@@ -86,6 +86,12 @@ handles lower-bound propagation, uninferable type parameters, and missing-argume
 `KotlinLambdaInference` supplies the expected functional type, receiver, and parameter types for a lambda
 from its enclosing call slot.
 
+A lambda whose expected functional return type is `Unit` discards its body's result (Kotlin's coercion to
+Unit), so that result neither has to fit the return nor constrains it. That is what makes
+`forEach { list.add(x) }` applicable despite `add` returning `Boolean`, and what fixes `coroutineScope`'s
+`<R>` to `Unit` in `suspend fun main(): Unit = coroutineScope { launch { … } }` rather than to the trailing
+`launch`'s `Job`, which had the whole body reported as a `Job`-vs-`Unit` mismatch.
+
 ### Smart casts
 
 A simple-name reference is narrowed by an enclosing `is` check, purely from its **position** in the
@@ -182,15 +188,19 @@ and tests key on). Categories, with representative codes:
 
 - **Resolution / calls / types** — `kt.unresolved`, `kt.typeMismatch`, `kt.argumentCount`,
   `kt.constructorArgs`, `kt.namedArgument`, `kt.notCallable`, `kt.cannotInferType`, `kt.overloadAmbiguity`,
-  `kt.classifierAsValue`, `kt.destructuring`, `kt.delegateOperator`.
+  `kt.classifierAsValue`, `kt.destructuring`, `kt.delegateOperator`, `kt.lambdaParameters`,
+  `kt.instanceAccessViaType`, `kt.notIterable`, `kt.noSetOperator`, `kt.returnValueExpected`.
 - **Nullability** — `kt.unsafeNullable`, `kt.redundantNotNull`, `kt.redundantSafeCall`, `kt.uselessElvis`,
   `kt.senselessComparison`.
 - **Control flow** — `kt.missingReturn`, `kt.unreachable`, `kt.uninitializedVariable`, `kt.whenExhaustive`,
-  `kt.duplicateWhenBranch`, `kt.unreachableCatch`.
+  `kt.duplicateWhenBranch`, `kt.unreachableCatch`, `kt.breakOrContinueOutsideLoop`, `kt.unresolvedLabel`,
+  `kt.ifAsExpression`, `kt.noThis`.
 - **Declarations / modifiers** — `kt.conflictingDeclaration`, `kt.conflictingImport`, `kt.modifiers`,
-  `kt.valReassign`, `kt.valVarParameter`, `kt.mustBeInitialized`, `kt.lateinit`, `kt.constMisuse`, `kt.functionNoBody`.
-- **Inheritance / override** — `kt.abstractNotImplemented`, `kt.nothingToOverride`, `kt.overrideRequired`,
-  `kt.abstractInstantiation`, `kt.supertypeNotInitialized`.
+  `kt.valReassign`, `kt.valVarParameter`, `kt.mustBeInitialized`, `kt.lateinit`, `kt.constMisuse`, `kt.functionNoBody`,
+  `kt.dataClass`, `kt.exposedVisibility`, `kt.invisibleReference`.
+- **Inheritance / override** — `kt.abstractNotImplemented` (with `kt.abstractClassMemberNotImplemented`, `kt.manyImplMemberNotImplemented` and `kt.manyInterfacesMemberNotImplemented`, K2's four names for it), `kt.nothingToOverride`, `kt.overrideRequired`,
+  `kt.abstractInstantiation`, `kt.supertypeNotInitialized`, `kt.overridingFinal`, `kt.overrideReturnType`,
+  `kt.noConstructor`.
 - **Generics / variance** — `kt.typeArgumentCount`, `kt.upperBoundViolated`, `kt.varianceConflict`,
   `kt.conflictingProjection`, `kt.redundantProjection`.
 - **Redundancy / style (warnings/hints)** — `kt.unusedImport`, `kt.unusedPrivate`, `kt.unusedLocal`,
@@ -203,14 +213,29 @@ and tests key on). Categories, with representative codes:
 Like the rest of the model the checks are conservative — an unmodelled shape under-reports rather than
 producing a false error.
 
+Both directions are held by tests. The sweeps (`KotlinRealWorldAnalysisSweepTest`) run the checks over real,
+compiling code and treat every error as a suspected false positive; each sweep also writes every error it
+found to `kt-sweep-<name>.txt` in the JVM's temp directory, so two runs can be diffed line by line.
+`KotlinErrorRecallTest` holds the other direction: `lang/lang-kotlin/recall/must-error.txt` is a list of
+ordinary compile errors, each with the code the editor must report for it, and `must-be-clean.txt` is valid
+code written to look like each of them. A new check belongs in both files.
+
+The checks that read an inferred type trust it only where it was read rather than guessed: a nullable value
+is reported where a non-null one is required only at the first use of a local whose `?` is written on its
+declaration (every guard that would narrow it mentions the name), a numeric width mismatch only for a
+literal or a local with a written type, and a nullable argument only against a parameter declared in this
+project's source (a library signature arrives with its type arguments already substituted).
+
 ### Quick-fixes
 
 Diagnostics carry code-keyed fixes into the editor lightbulb / Alt-Enter:
 
-- **Import** — for each `kt.unresolved` name under the caret, one fix per candidate FQN (top-level callable
-  or type), spliced in sorted position; a `kt.delegateOperator` additionally offers the missing
-  `getValue`/`setValue` import (`import androidx.compose.runtime.getValue` for `by mutableStateOf`).
-- **Implement members** — for `kt.abstractNotImplemented`, generate `override` stubs for the unimplemented
+- **Import** — for each `kt.unresolved` name under the caret, one fix per candidate FQN (a top-level callable
+  or type, or a NESTED type by its own simple name: `LayoutParams` offers
+  `import android.widget.LinearLayout.LayoutParams`), spliced in sorted position; a `kt.delegateOperator`
+  additionally offers the missing `getValue`/`setValue` import (`import androidx.compose.runtime.getValue`
+  for `by mutableStateOf`).
+- **Implement members** — for `kt.abstractNotImplemented` and its siblings, generate `override` stubs for the unimplemented
   inherited members and insert them into the class body (same stub text completion's override items use).
 
 ## Other editor features
@@ -291,6 +316,66 @@ in-memory scan no longer happens in the wired (IDE) configuration; extension com
 empty while the index is still building (the same graceful-degrade contract as type-name completion).
 Verified by `KotlinCallableIndexTest`.
 
+## Where the code lives: the `commonMain` / `jvmMain` split
+
+`:lang-kotlin` is a Kotlin Multiplatform module, and the source-set boundary is the architecture rather
+than a packaging detail. Everything described above — parse, the symbol table, resolution, inference, flow
+analysis, completion, diagnostics, highlighting, folding, formatting — is `commonMain`, about 25,000 lines,
+and it compiles for `jvm`, `iosArm64` and `iosSimulatorArm64`. What stays in `jvmMain` is what names a real
+build or a real JVM:
+
+| `jvmMain` | why |
+|---|---|
+| `compile/` | drives the in-process K2 compiler |
+| `build/` | the `compileKotlin` build task |
+| `interp/` | the preview lowering, which feeds the on-device interpreter |
+| `analysis/` (the providers) | `:analysis-api`, which is typed by the project model |
+| `synthetic/KotlinSyntheticClassProvider` | asked about a `Module` of a `Workspace` |
+| `KotlinSourceAnalyzer`, `KotlinLanguageBackend` | the SPI adapters: they bind the editor to a `CompilationContext` |
+
+`KotlinSourceAnalyzer` is an adapter and little else. Navigation (go-to declaration / implementation / type /
+super), quick documentation and the import, implement-members and suspend-modifier quick fixes were members
+of it until it turned out that not one of them names a `CompilationContext`: they read a parse and ask the
+symbol service, both of which build for every target. They live in **`KotlinEditorFeatures`** (`commonMain`)
+now, and the analyzer keeps the entry points, delegating. A host supplies the four things the features cannot
+know: its per-file parse cache, the two freshness hooks (the cross-file overlay and the focal source, without
+which navigation only reaches saved code) and the diagnostics pass a quick fix is offered for.
+
+
+The rule is not "what happens to be portable" but **what names a project**. A language backend's editor half
+is a function from text and a classpath to symbols; only the adapter around it knows what a module is. The
+SPI was split the same way, so the half a backend's editor implements (`SourceAnalyzer`, the DOM, the
+completion and resolve model, `IndexQueries`) can be named from common code while `LanguageBackend`,
+`CompilationContext` and `IndexService` stay with the build.
+
+Four seams are `expect`/`actual`, and each is a real difference rather than a spelling one:
+
+- **`bundledStdlibJarPath`** — the JVM and ART hosts carry `kotlin-stdlib.jar` as a classpath resource and
+  extract it on demand, because the host runtime's own stdlib is a dex on device and no reader can open it.
+  There is no such resource on iOS, so the stdlib arrives as an ordinary declared classpath entry.
+- **`KotlinOptIn.scan`** (in `:lang-kotlin-index`) — the only decoder that needs annotation VALUES, since a
+  `@RequiresOptIn` marker is defined by its level. `:kotlin-classfile` reads annotation descriptors and skips
+  values, so the scan keeps its ASM implementation and the opt-in diagnostic is a JVM/ART feature. It answers
+  null elsewhere, which the caller already treats as "nothing decided".
+- **`isResourceExhaustion`** — the JVM has `VirtualMachineError`; Kotlin/Native traps on stack exhaustion and
+  never delivers a `Throwable`. The distinction matters because a failure that is the RUN's, not the code's,
+  must not be memoized.
+- **`ThreadLocalValue`** and **`ConcurrentMap`** (in `:model-api`) — the JVM actuals ARE `ThreadLocal` and
+  `ConcurrentHashMap`, so the editor's hot caches keep their lock-free reads and nothing about JVM cost
+  changes. Kotlin/Native has neither, so those are a lock-guarded map and a per-thread map keyed on the
+  holder.
+
+`BuiltinsReader` is the one piece that was ported rather than moved: `.kotlin_builtins` used to be decoded
+with the compiler's generated protobuf readers, and now goes through `:kotlin-classfile`. It is checked by a
+differential (`BuiltinsPortOracleTest`) that keeps the old implementation verbatim and compares every shape,
+member, signature and flag: 135 built-in types, 835 members and 16 intrinsics across the stdlib's eight
+fragments decode identically.
+
+`KotlinEditorOffTheJvmTest` runs on both the JVM and the iOS simulator
+(`./gradlew :lang-kotlin:iosSimulatorArm64Test`): it writes a two-file project to disk, walks it, resolves a
+type declared in the other file, completes its members after a `.`, and decodes a real `.kotlin_builtins`
+fragment. Compiling for a target says nothing about whether any of that actually runs there.
+
 ## Compilation
 
 Editor analysis is independent of code generation. Kotlin-to-bytecode compilation for the build is a
@@ -332,9 +417,19 @@ Kotlin support is **beta**. The list below reflects what ships today and what is
 
 ### Planned / TODO
 
-- **Find usages and rename** for Kotlin symbols (Java rename ships; Kotlin is not yet wired).
-- **More quick-fixes / intentions** keyed off the existing diagnostics (make `var`, add non-null assertion,
-  remove redundant cast, remove unused import/symbol, add `override`).
+- **Find usages / rename follow-ups.** Shipped: Kotlin Find Usages and Rename (`KotlinUsageTarget`: a symbol is
+  identified by its declaration; a call resolves to the overload it binds to, so Find Usages tells overloads
+  apart while Rename moves them together with the override family (Java overrides included); locals and privates search
+  only their scope; a top-level class's own file is renamed with it), and a Java symbol's Kotlin references are
+  found and renamed with it, and Java code using a Kotlin declaration (through its light class, overloads told
+  apart by parameter types, a property's `getX()`/`setX()` accessors included) is found and renamed too. Not yet:
+  a Java getter used as a Kotlin property (`getName()` / `.name`); named-argument labels; Kotlin top-level
+  functions called from Java through their file facade (`UtilKt.f()`).
+- **More quick-fixes**: create function/class from an unresolved reference, change a type on `kt.typeMismatch`,
+  "Opt in" for `kt.optInUsage`. (Shipped in `KotlinQuickFixes`: remove unused import / local / private member,
+  `_` for an unused lambda parameter, `var`↔`val`, drop a redundant `?.` / `!!` / cast / elvis / projection /
+  template braces, property access syntax, safe call or `!!` on a nullable receiver, add/remove `override`,
+  and "Add remaining branches" / "Add 'else' branch" on a non-exhaustive `when`.)
 - **Visibility diagnostics** (using an `internal`/`private` declaration out of scope).
 - **Inference improvements** — see *Known limitations* below.
 

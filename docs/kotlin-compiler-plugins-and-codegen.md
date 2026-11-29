@@ -168,6 +168,55 @@ sources ┤                                                 ├─ compileKotlin
         └─────────────── (generated roots) ──────────────┘
 ```
 
+### The Gradle-plugin half
+
+Running the processor is not always the whole of a "KSP library". Several ship a **Gradle plugin** that
+contributes two things a project's build files never spell out, because applying the plugin is the opt-in:
+processor options, and (for some) a bytecode transform. There is no Gradle plugin here, so this build
+system owns both halves, and they have to ship together.
+
+**Hilt is the case that forced this.** Its plugin sets
+`dagger.hilt.android.internal.disableAndroidSuperclassValidation=true`, without which the processor rejects
+a plain `@AndroidEntryPoint` (the form every AGP project uses) with *"Expected @AndroidEntryPoint to have a
+value. Did you forget to apply the Gradle Plugin?"*. That option is a **promise**: it tells the processor
+that something else will rewrite each annotated class to extend the `Hilt_`-prefixed base the processor
+generates. In an AGP build the plugin's ASM instrumentation does it; here `transformHiltClasses`
+(`HiltEntryPoints`) does, on the module's own compiled classes, between `compileJava`/`compileKotlin` and
+dex/jar. Setting the option without doing the rewrite would only trade a build error for an app that
+silently injects nothing.
+
+Two shapes fall out of this, both reusable by the next library that needs them:
+
+- **Per-processor options** live on the catalog entry (`KspProcessor.options`) and are merged for the
+  processors that actually run, so a Room-only module's KSP invocation is unchanged.
+- **A post-compile class transform** is a task producing a *copy* of the compile output, which then
+  replaces it as the dex/R8/jar input. Not an in-place rewrite: that would leave the compile task's own
+  output fingerprint changed behind its back, so it would never be up to date again. Not an overlay dir
+  either: the per-class dexer keys by package-relative path and would take the layer, but R8 jars each
+  program dir separately and would see the class twice. The transform is gated on the module *declaring*
+  the runtime (the same explicit-opt-in rule that decides whether the processor runs), and rewrites a class
+  only when the generated base is present in the output, so a build where the processor did not run is left
+  alone rather than pointed at a type that doesn't exist.
+
+**A plugin half is not always about codegen.** Some plugins only need to *generate a resource*, and the
+runtime hard-fails without it. Two live cases, both wired as a task that writes into a generated `res/`
+dir feeding `mergeResources`:
+
+- `com.google.gms.google-services` → `processGoogleServices` reads `google-services.json` into the
+  `google_app_id`/`project_id`/… string resources FirebaseApp needs, gated on that file being present.
+- `com.google.firebase.crashlytics` → `injectCrashlyticsMappingFileId` writes the build-id string resource
+  `com.google.firebase.crashlytics.mapping_file_id`. Without it every app that merely *has* the library
+  dies before any user code runs: Crashlytics self-initializes from the `<provider>` merged out of the
+  Firebase AARs, and `CrashlyticsCore.onPreExecute` throws *"The Crashlytics build ID is missing. This
+  occurs when the Crashlytics Gradle plugin is missing from your app's build configuration."*
+
+The gating rule differs from Hilt's on purpose. Hilt is gated on the module **declaring** the runtime,
+because declaring it is what makes the processor run and generate the bases to rewrite. Crashlytics is
+gated on its presence anywhere in the **runtime closure**, because it self-initializes from a merged
+manifest: reaching it transitively, or through a library module's non-exported `implementation`, crashes
+the app just the same. The value written is the constant the real plugin uses when mapping-file upload is
+off: a per-build UUID would buy nothing here and would dirty the resource merge on every build.
+
 ### Incrementality
 
 Lean on KSP's own incremental model (`Dependencies`, aggregating/isolating outputs) rather than teaching
@@ -220,36 +269,18 @@ shared by both plugins and processors.
 
 ## Roadmap
 
-1. **Generalize the seam.** [DONE] `KOTLIN_COMPILER_PLUGIN_EP` + `KotlinCompilerPlugin` in lang-kotlin;
+1. **Generalize the seam.** [DONE] `KOTLIN_COMPILER_PLUGIN_EP` + `KotlinCompilerPlugin` in build-api
+   (the built-in implementations stay in lang-kotlin);
    Compose is the reference impl; `pluginOptions` wired end to end; the plugin list is threaded
    `IdeServices` -> build systems -> compile tasks. Compose behaves exactly as before.
-2. **Runtime-dex plugin loading.** Engine [DONE], device wiring staged.
-   - Proven on desktop: `KotlinJvmCompiler` has a programmatic-registration path
-     (`compileViaRegistrars`) selected by `runtimePluginClasspaths`, loading each plugin's
-     `CompilerPluginRegistrar` through a `KotlinPluginLoader`. Since the unshaded-compiler unification
-     (`:kotlin-compiler-deps`, whose `-for-ide` train dropped the K1 `KotlinToJVMBytecodeCompiler`), the
-     path drives the K2 CLI pipeline phases directly: `JvmConfigurationPipelinePhase` builds the config,
-     the loaded registrars are added to `CompilerPluginRegistrar.COMPILER_PLUGIN_REGISTRARS` on it, then
-     `JvmFrontendPipelinePhase -> JvmFir2IrPipelinePhase -> JvmBackendPipelinePhase -> JvmWriteOutputsPhase`
-     run in sequence (the same phases `K2JVMCompiler.exec` chains). The `DefaultKotlinPluginLoader`
-     (`URLClassLoader`) and a real Compose load are verified by `ProgrammaticPluginRegistrationTest`. The
-     path is threaded through `IncrementalKotlinCompiler` and both compile tasks (dormant until a plugin
-     declares `KotlinPluginLoading.RUNTIME_REGISTRAR`).
-   - Key fact: a configuration consumed by the compiler must come from `CompilerConfiguration.create()` /
-     the configuration phase (extension storage registered); a bare `CompilerConfiguration()` now FAILS
-     `createForProduction` with "Extensions storage is not registered". Also
-     `CompilerPluginRegistrar.registerExtensions` is a member-extension on `ExtensionStorage` (can't be
-     `::`-referenced).
-   - The ART `KotlinPluginLoader` is implemented + injected (compile-verified, device-run pending):
-     `ArtKotlinPluginLoader` in `:ide-android` D8-dexes the plugin classpath (content-hash cached under
-     `cacheDir/kotlinc-plugins`), packages the `classes*.dex` into a jar, and loads it via `DexClassLoader`
-     parented to the app classloader. It is threaded `AndroidIde.bootstrap` -> `ProjectManager.onDevice` ->
-     `IdeServices` -> the `KOTLIN_JVM_COMPILER` service (desktop stays `DefaultKotlinPluginLoader`).
-   - Remaining (device, needs an emulator/device): register a real `RUNTIME_REGISTRAR` plugin (e.g.
-     kotlinx-serialization or Parcelize) and run it on device. Caveats to verify there: D8 dexes the plugin
-     jar without a desugaring classpath (its references to the compiler classes resolve at runtime via the
-     parent app classloader, but D8 may warn), and `-P` option processing on the registrar path is not wired
-     yet (no current plugin uses options there).
+2. **Runtime-dex plugin loading.** [REMOVED 2026-10-26] The programmatic-registration compile path
+   (`compileViaRegistrars`, selected by `runtimePluginClasspaths`) and the compiler's runtime plugin loader are
+   gone: the IDE applies only the compiler plugins it bundles, through `-Xplugin` with their registrars dexed
+   into the app. Loading a non-bundled plugin's jars at runtime (D8 + `DexClassLoader` on ART) was loading code
+   the app did not ship, which Google Play's policy forbids. `KotlinPluginLoading.RUNTIME_REGISTRAR` stays in
+   build-api for binary compatibility, deprecated and skipped by `resolveFor`; `BuildService` applies only
+   `BUILTIN_KOTLIN_COMPILER_PLUGINS` from the EP. `ArtKotlinPluginLoader` remains, for the bundled KSP
+   processors only.
 3. **Source generation.** Seam [DONE]; KSP2 desktop feasibility + delivery direction [PROVEN, 2026-07];
    on-device productionization pending.
    - The generic build seam is built + verified: `SourceGenerator` SPI + `SOURCE_GENERATOR_EP` (build-api),
