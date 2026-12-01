@@ -49,9 +49,9 @@ object VoidXService {
         private set
 
     fun ensureInitialized(context: Context): Boolean {
-        if (sessionHandle > 0L) return true
+        if (sessionHandle != 0L) return true
         synchronized(lock) {
-            if (sessionHandle > 0L) return true
+            if (sessionHandle != 0L) return true
             val load = VoidXJni.ensureLoaded(context.applicationContext)
             if (load !is VoidXJni.LoadStatus.Loaded) {
                 status = status.copy(loadStatus = load, initialized = false)
@@ -59,11 +59,11 @@ object VoidXService {
             }
             val dataDir = File(context.applicationContext.filesDir, "voidx").apply { mkdirs() }.absolutePath
             val handle = VoidXJni.nativeInit(dataDir)
-            if (handle <= 0L) {
+            if (handle == 0L) {
                 status = status.copy(
                     loadStatus = load,
                     initialized = false,
-                    error = "VoidXJni.nativeInit returned invalid handle",
+                    error = "VoidXJni.nativeInit returned null handle",
                 )
                 return false
             }
@@ -75,7 +75,7 @@ object VoidXService {
     }
 
     fun activateFile(filePath: String, text: String?) {
-        if (sessionHandle <= 0L) return
+        if (sessionHandle == 0L) return
         val params = JSONObject()
             .put("path", filePath)
             .put("text", text ?: "")
@@ -85,7 +85,7 @@ object VoidXService {
 
     fun attachSurface(surface: Surface, width: Int, height: Int, density: Float): Boolean {
         val handle = sessionHandle
-        if (handle <= 0L || width <= 0 || height <= 0) return false
+        if (handle == 0L || width <= 0 || height <= 0) return false
         val ok = VoidXJni.nativeAttachSurface(handle, surface, width, height, density)
         refreshStatus()
         return ok
@@ -93,21 +93,21 @@ object VoidXService {
 
     fun resizeSurface(width: Int, height: Int, density: Float) {
         val handle = sessionHandle
-        if (handle <= 0L || width <= 0 || height <= 0) return
+        if (handle == 0L || width <= 0 || height <= 0) return
         VoidXJni.nativeResize(handle, width, height, density)
         refreshStatus()
     }
 
     fun detachSurface() {
         val handle = sessionHandle
-        if (handle <= 0L) return
+        if (handle == 0L) return
         VoidXJni.nativeDetachSurface(handle)
         status = status.copy(hasSurface = false)
     }
 
     fun setPaused(paused: Boolean) {
         val handle = sessionHandle
-        if (handle <= 0L) return
+        if (handle == 0L) return
         VoidXJni.nativeSetPaused(handle, paused)
         status = status.copy(paused = paused)
     }
@@ -121,7 +121,7 @@ object VoidXService {
         scaleFactor: Float = 1f,
     ) {
         val handle = sessionHandle
-        if (handle <= 0L) return
+        if (handle == 0L) return
         VoidXJni.nativePointer(handle, action, x, y, dx, dy, scaleFactor)
         if (action == VoidXJni.POINTER_UP ||
             action == VoidXJni.POINTER_DOUBLE_TAP ||
@@ -133,14 +133,14 @@ object VoidXService {
 
     fun execute(command: String, paramsJson: String = "{}"): Boolean {
         val handle = sessionHandle
-        if (handle <= 0L) return false
+        if (handle == 0L) return false
         val raw = VoidXJni.nativeExecute(handle, command, paramsJson)
         return applyResponse(raw)
     }
 
     fun refreshStatus() {
         val handle = sessionHandle
-        if (handle <= 0L) return
+        if (handle == 0L) return
         val raw = VoidXJni.nativeExecute(handle, "voidx.status", "{}")
         applyResponse(raw)
     }
@@ -148,7 +148,7 @@ object VoidXService {
     fun shutdown() {
         synchronized(lock) {
             val handle = sessionHandle
-            if (handle > 0L) {
+            if (handle != 0L) {
                 sessionHandle = 0L
                 VoidXJni.nativeDestroy(handle)
             }

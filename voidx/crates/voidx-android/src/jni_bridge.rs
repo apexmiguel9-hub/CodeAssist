@@ -30,10 +30,10 @@ fn init_android_logging() {
 }
 
 unsafe fn host_from_handle<'a>(handle: jlong) -> Option<&'a SessionHost> {
-    if handle <= 0 {
+    if handle == 0 {
         return None;
     }
-    let ptr = handle as *const SessionHost;
+    let ptr = handle as usize as *const SessionHost;
     unsafe { ptr.as_ref() }
 }
 
@@ -218,10 +218,10 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeDestroy<'caller
     _class: JClass<'caller>,
     handle: jlong,
 ) {
-    if handle <= 0 {
+    if handle == 0 {
         return;
     }
-    let ptr = handle as *mut SessionHost;
+    let ptr = handle as usize as *mut SessionHost;
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         drop(Box::from_raw(ptr));
     }));
