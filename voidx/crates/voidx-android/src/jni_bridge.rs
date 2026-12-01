@@ -90,10 +90,10 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeAttachSurface<'
     density: jfloat,
 ) -> jboolean {
     let Some(host) = (unsafe { host_from_handle(handle) }) else {
-        return 0;
+        return false;
     };
     if surface.is_null() {
-        return 0;
+        return false;
     }
 
     let raw_window = unsafe {
@@ -101,7 +101,7 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeAttachSurface<'
     };
     let Some(owned_window) = (unsafe { OwnedNativeWindow::from_owned_raw(raw_window.cast::<c_void>()) }) else {
         log::error!("ANativeWindow_fromSurface returned null");
-        return 0;
+        return false;
     };
 
     let w = width.max(1) as u32;
@@ -109,14 +109,14 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeAttachSurface<'
     match catch_unwind(AssertUnwindSafe(|| {
         host.attach_surface(owned_window, w, h, density)
     })) {
-        Ok(Ok(())) => 1,
+        Ok(Ok(())) => true,
         Ok(Err(err)) => {
             log::error!("VoidX nativeAttachSurface error: {err}");
-            0
+            false
         }
         Err(_) => {
             log::error!("VoidX nativeAttachSurface panicked");
-            0
+            false
         }
     }
 }
@@ -165,7 +165,7 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeSetPaused<'call
         return;
     };
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        host.set_paused(paused != 0);
+        host.set_paused(paused);
     }));
 }
 

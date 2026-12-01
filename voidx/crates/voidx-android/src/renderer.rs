@@ -330,7 +330,7 @@ impl GpuPresenter {
             rpass.draw(0..3, 0..1);
         }
         gpu.queue.submit(Some(encoder.finish()));
-        frame.present();
+        gpu.queue.present(frame);
         Ok(PresentOutcome::Presented)
     }
 
@@ -352,6 +352,7 @@ impl GpuPresenter {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(surface),
             force_fallback_adapter: false,
+            ..Default::default()
         }))
         .map_err(|e| format!("request_adapter failed: {e}"))?;
 
