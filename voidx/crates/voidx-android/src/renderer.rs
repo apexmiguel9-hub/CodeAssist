@@ -168,7 +168,7 @@ impl GpuPresenter {
         // Drop any old surface before binding a new one.
         self.active = None;
 
-        let surface = self.create_surface(&window)?;
+        let surface = Self::create_surface(&self.instance, &window)?;
         let width = width.max(1);
         let height = height.max(1);
 
@@ -290,7 +290,7 @@ impl GpuPresenter {
                 return Ok(PresentOutcome::Presented);
             }
             CurrentSurfaceTexture::Lost => {
-                let surface = self.create_surface(&active._window)?;
+                let surface = Self::create_surface(&self.instance, &active._window)?;
                 active.surface = surface;
                 active.surface.configure(&gpu.device, &active.config);
                 return Ok(PresentOutcome::NeedsRedraw);
@@ -334,11 +334,14 @@ impl GpuPresenter {
         Ok(PresentOutcome::Presented)
     }
 
-    fn create_surface(&self, window: &OwnedNativeWindow) -> Result<wgpu::Surface<'static>, String> {
+    fn create_surface(
+        instance: &wgpu::Instance,
+        window: &OwnedNativeWindow,
+    ) -> Result<wgpu::Surface<'static>, String> {
         let handle = raw_window_handle::AndroidNdkWindowHandle::new(window.as_non_null());
         let raw_window = raw_window_handle::RawWindowHandle::AndroidNdk(handle);
         unsafe {
-            self.instance
+            instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                     raw_display_handle: None,
                     raw_window_handle: raw_window,
