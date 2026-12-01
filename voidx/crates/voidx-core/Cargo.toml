@@ -1,0 +1,18 @@
+[package]
+name = "voidx-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "VoidX Studio core session and engine bridge over figcraft-engine"
+
+[dependencies]
+figcraft-color = { workspace = true }
+figcraft-doc = { workspace = true }
+figcraft-engine = { workspace = true }
+figcraft-format = { workspace = true }
+figcraft-geom = { workspace = true }
+figcraft-layout = { workspace = true }
+figcraft-pathops = { workspace = true }
+figcraft-text = { workspace = true }
+log = { workspace = true }
+serde_json = { workspace = true }

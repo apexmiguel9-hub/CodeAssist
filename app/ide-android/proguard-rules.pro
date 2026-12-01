@@ -150,6 +150,8 @@
 -keep class dev.ide.**.compat.** { public protected *; <init>(...); volatile <fields>; }
 -keep class dev.ide.shadedproto.** { *; }
 -keep class dev.ide.agent.mcp.** { *; }
+# Native VoidX Studio JNI bridge and session host (libvoidx.so).
+-keep class dev.ide.android.voidx.** { *; }
 # Renamed classes stay in their packages: crash scrubbing (CrashScrub) tells the
 # app's own frames apart by the "dev.ide." prefix.
 -keeppackagenames dev.ide.**

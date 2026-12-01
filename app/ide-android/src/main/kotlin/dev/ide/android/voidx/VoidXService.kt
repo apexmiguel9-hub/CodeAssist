@@ -1,0 +1,201 @@
+package dev.ide.android.voidx
+
+import android.content.Context
+import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONObject
+import java.io.File
+
+data class VoidXSessionStatus(
+    val loadStatus: VoidXJni.LoadStatus = VoidXJni.LoadStatus.NotLoaded,
+    val initialized: Boolean = false,
+    val activeFile: String? = null,
+    val documentName: String = "",
+    val docUid: Long = 0L,
+    val nodeCount: Int = 0,
+    val selectionCount: Int = 0,
+    val tool: String = "move",
+    val zoom: Double = 1.0,
+    val cx: Double = 0.0,
+    val cy: Double = 0.0,
+    val undoDepth: Int = 0,
+    val documentsOpen: Int = 0,
+    val frameCount: Long = 0L,
+    val lastRenderMs: Double = 0.0,
+    val lastWork: String = "",
+    val adapterName: String? = null,
+    val backendName: String? = null,
+    val surfaceFormat: String? = null,
+    val hasSurface: Boolean = false,
+    val paused: Boolean = false,
+    val error: String? = null,
+)
+
+/**
+ * Process-scoped service owning the persistent Rust `SessionHost`.
+ *
+ * Survives Compose recompositions and editor view-mode transitions (`Code -> VoidX -> Preview ->
+ * Split -> VoidX`) while detaching/reattaching `ANativeWindow` cleanly per `SurfaceView` lifecycle.
+ */
+object VoidXService {
+    private val lock = Any()
+
+    @Volatile
+    private var sessionHandle: Long = 0L
+
+    var status by mutableStateOf(VoidXSessionStatus())
+        private set
+
+    fun ensureInitialized(context: Context): Boolean {
+        if (sessionHandle > 0L) return true
+        synchronized(lock) {
+            if (sessionHandle > 0L) return true
+            val load = VoidXJni.ensureLoaded(context.applicationContext)
+            if (load !is VoidXJni.LoadStatus.Loaded) {
+                status = status.copy(loadStatus = load, initialized = false)
+                return false
+            }
+            val dataDir = File(context.applicationContext.filesDir, "voidx").apply { mkdirs() }.absolutePath
+            val handle = VoidXJni.nativeInit(dataDir)
+            if (handle <= 0L) {
+                status = status.copy(
+                    loadStatus = load,
+                    initialized = false,
+                    error = "VoidXJni.nativeInit returned invalid handle",
+                )
+                return false
+            }
+            sessionHandle = handle
+            status = status.copy(loadStatus = load, initialized = true, error = null)
+        }
+        refreshStatus()
+        return true
+    }
+
+    fun activateFile(filePath: String, text: String?) {
+        if (sessionHandle <= 0L) return
+        val params = JSONObject()
+            .put("path", filePath)
+            .put("text", text ?: "")
+            .toString()
+        execute("voidx.setActiveFile", params)
+    }
+
+    fun attachSurface(surface: Surface, width: Int, height: Int, density: Float): Boolean {
+        val handle = sessionHandle
+        if (handle <= 0L || width <= 0 || height <= 0) return false
+        val ok = VoidXJni.nativeAttachSurface(handle, surface, width, height, density)
+        refreshStatus()
+        return ok
+    }
+
+    fun resizeSurface(width: Int, height: Int, density: Float) {
+        val handle = sessionHandle
+        if (handle <= 0L || width <= 0 || height <= 0) return
+        VoidXJni.nativeResize(handle, width, height, density)
+        refreshStatus()
+    }
+
+    fun detachSurface() {
+        val handle = sessionHandle
+        if (handle <= 0L) return
+        VoidXJni.nativeDetachSurface(handle)
+        status = status.copy(hasSurface = false)
+    }
+
+    fun setPaused(paused: Boolean) {
+        val handle = sessionHandle
+        if (handle <= 0L) return
+        VoidXJni.nativeSetPaused(handle, paused)
+        status = status.copy(paused = paused)
+    }
+
+    fun sendPointer(
+        action: Int,
+        x: Float,
+        y: Float,
+        dx: Float = 0f,
+        dy: Float = 0f,
+        scaleFactor: Float = 1f,
+    ) {
+        val handle = sessionHandle
+        if (handle <= 0L) return
+        VoidXJni.nativePointer(handle, action, x, y, dx, dy, scaleFactor)
+        if (action == VoidXJni.POINTER_UP ||
+            action == VoidXJni.POINTER_DOUBLE_TAP ||
+            action == VoidXJni.POINTER_PAN_ZOOM
+        ) {
+            refreshStatus()
+        }
+    }
+
+    fun execute(command: String, paramsJson: String = "{}"): Boolean {
+        val handle = sessionHandle
+        if (handle <= 0L) return false
+        val raw = VoidXJni.nativeExecute(handle, command, paramsJson)
+        return applyResponse(raw)
+    }
+
+    fun refreshStatus() {
+        val handle = sessionHandle
+        if (handle <= 0L) return
+        val raw = VoidXJni.nativeExecute(handle, "voidx.status", "{}")
+        applyResponse(raw)
+    }
+
+    fun shutdown() {
+        synchronized(lock) {
+            val handle = sessionHandle
+            if (handle > 0L) {
+                sessionHandle = 0L
+                VoidXJni.nativeDestroy(handle)
+            }
+            status = VoidXSessionStatus(loadStatus = VoidXJni.currentStatus())
+        }
+    }
+
+    private fun applyResponse(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        return runCatching {
+            val root = JSONObject(raw)
+            val ok = root.optBoolean("ok", false)
+            if (!ok) {
+                val err = root.optString("error", "Unknown VoidX error")
+                status = status.copy(error = err)
+                return false
+            }
+            val data = root.optJSONObject("data") ?: return true
+            val snapshot = data.optJSONObject("status") ?: data
+            val selArray = snapshot.optJSONArray("selection")
+            status = status.copy(
+                initialized = true,
+                activeFile = snapshot.optString("activeFile", status.activeFile ?: "").takeIf { it.isNotEmpty() },
+                documentName = snapshot.optString("document", status.documentName),
+                docUid = snapshot.optLong("docUid", status.docUid),
+                nodeCount = snapshot.optInt("nodeCount", status.nodeCount),
+                selectionCount = selArray?.length() ?: status.selectionCount,
+                tool = snapshot.optString("tool", status.tool),
+                zoom = snapshot.optDouble("zoom", status.zoom),
+                cx = snapshot.optDouble("cx", status.cx),
+                cy = snapshot.optDouble("cy", status.cy),
+                undoDepth = snapshot.optInt("undo", status.undoDepth),
+                documentsOpen = snapshot.optInt("documents", status.documentsOpen),
+                frameCount = snapshot.optLong("frameCount", status.frameCount),
+                lastRenderMs = snapshot.optDouble("lastRenderMs", status.lastRenderMs),
+                lastWork = snapshot.optString("lastWork", status.lastWork),
+                adapterName = snapshot.optString("adapterName", "").takeIf { it.isNotEmpty() },
+                backendName = snapshot.optString("backendName", "").takeIf { it.isNotEmpty() },
+                surfaceFormat = snapshot.optString("surfaceFormat", "").takeIf { it.isNotEmpty() },
+                hasSurface = snapshot.optBoolean("hasSurface", status.hasSurface),
+                paused = snapshot.optBoolean("paused", status.paused),
+                error = snapshot.optString("lastError", "").takeIf { it.isNotEmpty() },
+            )
+            true
+        }.getOrElse {
+            status = status.copy(error = it.message)
+            false
+        }
+    }
+}

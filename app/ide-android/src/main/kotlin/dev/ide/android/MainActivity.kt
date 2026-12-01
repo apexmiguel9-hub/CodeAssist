@@ -111,6 +111,7 @@ open class MainActivity : ComponentActivity() {
         // `SystemBarStyle.dark` here forced light icons even in light mode.
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        dev.ide.android.voidx.VoidXViewModeContribution.register()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener(::handOverSplash)
         // Compose resources find their Context through a ContentProvider, and providers only start in the app's
         // main process. The plugin sandbox runs this activity in its own process, where every stringResource()
@@ -588,6 +589,9 @@ open class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (isFinishing && !isChangingConfigurations) {
+            dev.ide.android.voidx.VoidXService.shutdown()
+        }
         // Close the *active* engine (a project switch may have swapped it), not just the initial one.
         session?.backend?.close()
     }

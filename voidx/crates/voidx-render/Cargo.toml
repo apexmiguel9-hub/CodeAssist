@@ -1,0 +1,13 @@
+[package]
+name = "voidx-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "VoidX Studio CPU rasterizer using figcraft-render and tiny-skia"
+
+[dependencies]
+figcraft-color = { workspace = true }
+figcraft-doc = { workspace = true }
+figcraft-geom = { workspace = true }
+figcraft-render = { workspace = true }
+tiny-skia = { workspace = true }

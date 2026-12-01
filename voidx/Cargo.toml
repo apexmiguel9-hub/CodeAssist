@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/voidx-core",
+    "crates/voidx-render",
+    "crates/voidx-android",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+voidx-core = { path = "crates/voidx-core" }
+voidx-render = { path = "crates/voidx-render" }
+
+# Reuse the decoupled VoidX/FigCraft engine and renderer crates (zero egui dependencies).
+figcraft-geom = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-color = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-doc = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-layout = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-text = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-pathops = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-format = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-render = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+figcraft-engine = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+
+# Pinned wgpu 30.0.1 fork with the PowerVR (vendor_id == 0x1010) SPIR-V debug info fix.
+wgpu = { git = "https://github.com/apexmiguel9-hub/wgpu.git", rev = "5e615d45c26e80085cb88373669ce059ad16b601", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+tiny-skia = "0.12"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+android_logger = "0.14"
+jni = "0.22"
+ndk-sys = "0.6"
+raw-window-handle = "0.6"
+pollster = "0.4"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"
+
+[patch.crates-io]
+# Keep krilla aligned with VoidXStudio's reviewed craft-libs fork commit.
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "e11f9d9aebea5f6b8e74643c1ea1ed172ba5f545" }
+wgpu = { git = "https://github.com/apexmiguel9-hub/wgpu.git", rev = "5e615d45c26e80085cb88373669ce059ad16b601" }

@@ -87,4 +87,7 @@ supabase/
 # push (that needs the service account, which lives in a Supabase secret), so committing it is defensible —
 # but it is a decision to make deliberately rather than by accident, and it cannot be un-published once it
 # is in the history. Builds without it simply have push disabled.
+# Built native VoidX libraries downloaded from CI into jniLibs (never commit binaries)
+app/ide-android/src/main/jniLibs/*/libvoidx.so
+
 app/ide-android/google-services.json

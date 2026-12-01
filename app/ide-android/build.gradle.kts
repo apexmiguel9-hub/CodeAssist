@@ -956,7 +956,8 @@ android {
         jniLibs {
             useLegacyPackaging = true
             // libsandboxexec.so (tools/sandbox-exec) is a static program too: the plugin sandbox's program launcher.
-            keepDebugSymbols += setOf("**/libaapt2.so", "**/libsandboxexec.so")
+            // libvoidx.so is already stripped of debug sections in CI while preserving .eh_frame.
+            keepDebugSymbols += setOf("**/libaapt2.so", "**/libsandboxexec.so", "**/libvoidx.so")
         }
         // Store dex UNCOMPRESSED (and page-aligned) so ART maps it straight from the APK: file-backed pages that
         // every app process (the IDE, :preview, :build, :sandbox) shares and the kernel can reclaim. Deflated —
