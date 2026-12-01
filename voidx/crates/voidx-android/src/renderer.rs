@@ -338,12 +338,15 @@ impl GpuPresenter {
         instance: &wgpu::Instance,
         window: &OwnedNativeWindow,
     ) -> Result<wgpu::Surface<'static>, String> {
+        let display_handle = raw_window_handle::RawDisplayHandle::Android(
+            raw_window_handle::AndroidDisplayHandle::new(),
+        );
         let handle = raw_window_handle::AndroidNdkWindowHandle::new(window.as_non_null());
         let raw_window = raw_window_handle::RawWindowHandle::AndroidNdk(handle);
         unsafe {
             instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: None,
+                    raw_display_handle: Some(display_handle),
                     raw_window_handle: raw_window,
                 })
                 .map_err(|e| format!("create_surface_unsafe failed: {e}"))
