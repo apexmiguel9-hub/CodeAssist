@@ -112,3 +112,33 @@ fn draw_selection_outlines(
 pub fn fallback_clear_color() -> Color {
     Color::DARK_PAGE
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_with_zero_nodes_rasterizes_its_background() {
+        let doc = Arc::new(Document::new("Empty"));
+        let page = doc.pages[0];
+        let view = View {
+            origin: (0.0, 0.0),
+            scale: 1.0,
+            width: 32,
+            height: 32,
+        };
+        let mut rasterizer = CanvasRasterizer::default();
+        let frame = rasterizer
+            .rasterize(&doc, page, &view, &[])
+            .expect("an empty page must still rasterize");
+
+        assert_eq!((frame.width, frame.height), (32, 32));
+        assert_eq!(frame.rgba.len(), 32 * 32 * 4);
+        let first = &frame.rgba[0..4];
+        assert!(
+            frame.rgba.chunks_exact(4).all(|px| px == first),
+            "an empty canvas must be a uniform page background, not uninitialized pixels"
+        );
+        assert_eq!(first[3], 255, "the page background must be opaque");
+    }
+}

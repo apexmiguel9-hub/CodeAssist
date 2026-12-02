@@ -33,14 +33,12 @@ impl VoidXWorkspace {
         let mut session = Session::empty();
         session.set_ui_dark(true);
         let _ = session.execute("file.new", &json!({ "name": "VoidX Studio" }));
-        let mut ws = Self {
+        Self {
             session,
             active_file_path: None,
             file_docs: HashMap::new(),
             viewport_logical: (400.0, 600.0),
-        };
-        ws.seed_scene_if_empty("VoidX Studio", None);
-        ws
+        }
     }
 
     /// Updates the logical viewport size in dp so engine fit/origin calculations stay accurate.
@@ -58,7 +56,11 @@ impl VoidXWorkspace {
     ///
     /// Switching away from VoidX mode and back to the same file switches back to its existing
     /// `DocState` (preserving nodes, selection, zoom/pan, and undo history).
-    pub fn activate_file(&mut self, path: &str, text: Option<&str>) -> Result<Value, String> {
+    ///
+    /// A file opened for the first time gets a new document with only its page: a real empty
+    /// canvas. The Kotlin text is not parsed in this delivery, so no visual nodes are derived or
+    /// generated from it.
+    pub fn activate_file(&mut self, path: &str, _text: Option<&str>) -> Result<Value, String> {
         if path.trim().is_empty() {
             return Ok(self.status_json());
         }
@@ -90,7 +92,6 @@ impl VoidXWorkspace {
             self.file_docs.insert(path.to_string(), ds.uid);
         }
         self.sync_viewport_to_active();
-        self.seed_scene_if_empty(file_name, text);
         Ok(self.status_json())
     }
 
@@ -99,134 +100,6 @@ impl VoidXWorkspace {
         if let Ok(ds) = self.session.ds_mut() {
             ds.view.vw = vw;
             ds.view.vh = vh;
-        }
-    }
-
-    /// Populates a newly created PoC document with real engine nodes so the Vulkan canvas has
-    /// immediate, interactive content tied to the active CodeAssist file.
-    fn seed_scene_if_empty(&mut self, label: &str, text: Option<&str>) {
-        let is_empty = self
-            .session
-            .doc()
-            .ok()
-            .and_then(|d| self.session.page().ok().and_then(|p| d.node(p)))
-            .is_some_and(|page| page.children.is_empty());
-        if !is_empty {
-            return;
-        }
-
-        let line_count = text.map(|t| t.lines().count()).unwrap_or(0);
-        let subtitle = if line_count > 0 {
-            format!("{line_count} lines · VoidX PoC")
-        } else {
-            "VoidX Engine · Vulkan SurfaceView".to_string()
-        };
-
-        let frame_res = self.session.execute(
-            "node.create",
-            &json!({
-                "type": "frame",
-                "name": label,
-                "x": 0.0,
-                "y": 0.0,
-                "width": 320.0,
-                "height": 220.0,
-                "props": {
-                    "fill": "#1E222D",
-                    "stroke": "#4F8EF7",
-                    "strokeWeight": 2.0,
-                    "cornerRadius": 16.0
-                }
-            }),
-        );
-
-        if let Ok(val) = frame_res
-            && let Some(parent_id) = val.get("id").and_then(Value::as_u64)
-        {
-            let _ = self.session.execute(
-                "node.create",
-                &json!({
-                    "type": "rectangle",
-                    "name": "AccentBar",
-                    "parent": parent_id,
-                    "x": 20.0,
-                    "y": 20.0,
-                    "width": 280.0,
-                    "height": 48.0,
-                    "props": {
-                        "fill": "#2C4270",
-                        "cornerRadius": 10.0
-                    }
-                }),
-            );
-            let _ = self.session.execute(
-                "node.create",
-                &json!({
-                    "type": "text",
-                    "name": "FileTitle",
-                    "parent": parent_id,
-                    "x": 32.0,
-                    "y": 32.0,
-                    "text": label,
-                    "props": {
-                        "fill": "#F2F5FA",
-                        "fontSize": 18.0
-                    }
-                }),
-            );
-            let _ = self.session.execute(
-                "node.create",
-                &json!({
-                    "type": "text",
-                    "name": "Subtitle",
-                    "parent": parent_id,
-                    "x": 24.0,
-                    "y": 84.0,
-                    "text": subtitle,
-                    "props": {
-                        "fill": "#9DB2D6",
-                        "fontSize": 13.0
-                    }
-                }),
-            );
-            let _ = self.session.execute(
-                "node.create",
-                &json!({
-                    "type": "ellipse",
-                    "name": "NodePortA",
-                    "parent": parent_id,
-                    "x": 36.0,
-                    "y": 132.0,
-                    "width": 56.0,
-                    "height": 56.0,
-                    "props": {
-                        "fill": "#4F8EF7"
-                    }
-                }),
-            );
-            let _ = self.session.execute(
-                "node.create",
-                &json!({
-                    "type": "rectangle",
-                    "name": "NodePortB",
-                    "parent": parent_id,
-                    "x": 124.0,
-                    "y": 132.0,
-                    "width": 160.0,
-                    "height": 56.0,
-                    "props": {
-                        "fill": "#2E8B57",
-                        "cornerRadius": 12.0
-                    }
-                }),
-            );
-        }
-        // Clear undo baseline for the initial seed so user undo starts from user actions,
-        // and fit the view cleanly inside the current viewport.
-        if let Ok(ds) = self.session.ds_mut() {
-            ds.history.undo.clear();
-            ds.history.redo.clear();
-            ds.zoom_to_fit();
         }
     }
 
@@ -352,5 +225,102 @@ impl VoidXWorkspace {
 impl Default for VoidXWorkspace {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node_count(ws: &VoidXWorkspace) -> u64 {
+        ws.status_json()["nodeCount"].as_u64().unwrap_or(u64::MAX)
+    }
+
+    fn doc_uid(ws: &VoidXWorkspace) -> u64 {
+        ws.status_json()["docUid"].as_u64().unwrap_or(0)
+    }
+
+    #[test]
+    fn new_workspace_has_no_demo_scene() {
+        let ws = VoidXWorkspace::new();
+        let status = ws.status_json();
+        assert_eq!(status["nodeCount"].as_u64(), Some(0));
+        assert_eq!(status["documents"].as_u64(), Some(1));
+
+        let doc = ws.session.doc().expect("initial document exists");
+        let page = ws.session.page().expect("initial page exists");
+        let page_node = doc.node(page).expect("initial page is a node");
+        assert!(
+            page_node.children.is_empty(),
+            "the initial document must contain only its empty page"
+        );
+    }
+
+    #[test]
+    fn empty_kt_opens_a_page_with_no_nodes() {
+        let mut ws = VoidXWorkspace::new();
+        ws.activate_file("/tmp/Empty.kt", Some("")).unwrap();
+        assert_eq!(node_count(&ws), 0);
+        assert_eq!(ws.status_json()["activeFile"], "/tmp/Empty.kt");
+    }
+
+    #[test]
+    fn package_and_imports_kt_opens_empty() {
+        let mut ws = VoidXWorkspace::new();
+        let text = "package dev.ide.sample\n\nimport androidx.compose.runtime.Composable\n";
+        ws.activate_file("/tmp/Headers.kt", Some(text)).unwrap();
+        assert_eq!(node_count(&ws), 0);
+    }
+
+    #[test]
+    fn empty_composable_kt_opens_empty() {
+        let mut ws = VoidXWorkspace::new();
+        let text = "package dev.ide.sample\n\n@Composable\nfun Main() {}\n";
+        ws.activate_file("/tmp/Main.kt", Some(text)).unwrap();
+        assert_eq!(node_count(&ws), 0);
+    }
+
+    #[test]
+    fn compose_content_kt_opens_empty_without_deriving_nodes() {
+        let mut ws = VoidXWorkspace::new();
+        let text = "package dev.ide.sample\n\n@Composable\nfun Main() {\n    Column { Text(\"Hola\") }\n}\n";
+        ws.activate_file("/tmp/Compose.kt", Some(text)).unwrap();
+        assert_eq!(node_count(&ws), 0);
+    }
+
+    #[test]
+    fn reopening_a_file_switches_back_to_its_own_document() {
+        let mut ws = VoidXWorkspace::new();
+        ws.activate_file("/tmp/A.kt", Some("")).unwrap();
+        let a_uid = doc_uid(&ws);
+        assert_eq!(node_count(&ws), 0);
+
+        ws.execute("node.create", r#"{"type":"rectangle","x":10.0,"y":10.0,"width":40.0,"height":40.0}"#)
+            .unwrap();
+        assert_eq!(node_count(&ws), 1);
+
+        ws.activate_file("/tmp/B.kt", Some("")).unwrap();
+        assert_eq!(node_count(&ws), 0);
+        assert_ne!(doc_uid(&ws), a_uid);
+
+        ws.activate_file("/tmp/A.kt", Some("")).unwrap();
+        assert_eq!(doc_uid(&ws), a_uid);
+        assert_eq!(node_count(&ws), 1);
+    }
+
+    #[test]
+    fn pan_and_zoom_stay_valid_with_zero_nodes() {
+        let mut ws = VoidXWorkspace::new();
+        ws.activate_file("/tmp/Empty.kt", Some("")).unwrap();
+        ws.set_viewport_logical(400.0, 800.0);
+        let (cx, cy) = {
+            let ds = ws.session.ds().unwrap();
+            (ds.view.cx, ds.view.cy)
+        };
+        ws.pan_zoom(20.0, 10.0, 1.0, 100.0, 100.0).unwrap();
+        let ds = ws.session.ds().unwrap();
+        assert_ne!((ds.view.cx, ds.view.cy), (cx, cy));
+        assert!(ds.view.zoom.is_finite() && ds.view.zoom > 0.0);
+        assert_eq!(node_count(&ws), 0);
     }
 }
