@@ -1390,6 +1390,11 @@ dependencies {
     // On-device instrumentation: the Kotlin-compiler-on-ART discovery spike.
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    // Compose UI test rule for the VoidX shell (U1.1): render VoidXMode against a fake ViewModeContext
+    // and assert the top bar, panels and collapse toggles compose without crashing.
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    // StubBackend: no-op IdeBackend so the test can build a ViewModeContext without a project/build/fs.
+    androidTestImplementation(project(":ide-ui-testing"))
     // On-device throughput benchmark for the :jvm-interp bytecode interpreter. Not in the app dex, so it is
     // included in the test APK; its asm dependency resolves against the app's dexed copy at runtime.
     androidTestImplementation(project(":jvm-interp"))

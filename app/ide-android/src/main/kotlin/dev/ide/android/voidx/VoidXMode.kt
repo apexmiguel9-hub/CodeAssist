@@ -1,15 +1,23 @@
 package dev.ide.android.voidx
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.weight
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -19,9 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -38,10 +48,21 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * Minimal Compose PoC surface for VoidX mode inside CodeAssist's editor.
+ * Compose shell for VoidX mode inside CodeAssist's editor.
  *
- * Hosts a real Vulkan [VoidXSurfaceView] connected to the persistent [VoidXService] Rust engine
- * session and tracks CodeAssist's active file + Activity lifecycle.
+ * Hosts the real Vulkan [VoidXSurfaceView] connected to the persistent [VoidXService] Rust engine
+ * session. The session lives in the process-scoped singleton: Compose recompositions and view-mode
+ * transitions (Code -> VoidX -> Preview/Split -> VoidX) neither recreate it nor detach its surface.
+ * Only [VoidXSurfaceView.surfaceCreated/surfaceChanged/surfaceDestroyed] attach/detach the
+ * `ANativeWindow` per the SurfaceView lifecycle.
+ *
+ * Layout (adaptable):
+ *   - phone / narrow: top bar full width, then collapsible layer panel above the canvas,
+ *     collapsible inspector below the canvas.
+ *   - tablet / wide: layer panel on the left, canvas center, inspector on the right.
+ *
+ * Panel collapse state survives rotation via [rememberSaveable]; nothing here touches the Rust
+ * session, wgpu, Vulkan or pan/zoom.
  */
 @Composable
 fun VoidXMode(context: ViewModeContext) {
@@ -74,46 +95,272 @@ fun VoidXMode(context: ViewModeContext) {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF141720)),
-    ) {
-        VoidXTopBar(
-            fileName = fileName,
-            status = status,
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color(0xFF141720))) {
+        val isWide = this.maxWidth >= 700.dp
+
+        if (isWide) {
+            WideLayout(
+                context = context,
+                ready = ready,
+                status = status,
+                fileName = fileName,
+            )
+        } else {
+            NarrowLayout(
+                context = context,
+                ready = ready,
+                status = status,
+                fileName = fileName,
+            )
+        }
+    }
+}
+
+/** Tablet / wide: layer panel left, canvas center, inspector right. */
+@Composable
+private fun WideLayout(
+    context: ViewModeContext,
+    ready: Boolean,
+    status: VoidXSessionStatus,
+    fileName: String,
+) {
+    Row(modifier = Modifier.fillMaxSize()) {
+        VoidXLayersPanel(
+            context = context,
+            modifier = Modifier.width(260.dp),
         )
 
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .clipToBounds(),
+            contentAlignment = Alignment.Center,
         ) {
-            if (!ready) {
-                VoidXUnavailableNotice(
-                    loadStatus = status.loadStatus,
-                    error = status.error,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx -> VoidXSurfaceView(ctx, VoidXService) },
-                    onRelease = { view -> view.detach() },
-                )
+            CanvasZone(
+                ready = ready,
+                status = status,
+                fileName = fileName,
+                context = context,
+            )
+        }
 
-                VoidXBottomHud(
-                    status = status,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(10.dp),
-                )
+        VoidXInspectorPanel(
+            context = context,
+            modifier = Modifier.width(300.dp),
+        )
+    }
+}
+
+/** Phone / narrow: top bar, collapsible layer panel, canvas, collapsible inspector. */
+@Composable
+private fun NarrowLayout(
+    context: ViewModeContext,
+    ready: Boolean,
+    status: VoidXSessionStatus,
+    fileName: String,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        VoidXTopBar(fileName = fileName, status = status)
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxSize()
+                .clipToBounds(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CanvasZone(
+                ready = ready,
+                status = status,
+                fileName = fileName,
+                context = context,
+            )
+        }
+
+        // Paneles colapsables: cuando están colapsados, solo ocupan su encabezado compacto
+        // (wrap content). El canvas conserva el resto del espacio vertical mediante weight(1f).
+        Column(modifier = Modifier.fillMaxWidth()) {
+            VoidXLayersPanel(context = context)
+            VoidXInspectorPanel(context = context)
+        }
+    }
+}
+
+/** Canvas zone: Vulkan SurfaceView when ready, unavailable notice otherwise. */
+@Composable
+private fun CanvasZone(
+    context: ViewModeContext,
+    ready: Boolean,
+    status: VoidXSessionStatus,
+    fileName: String,
+) {
+    val androidContext = LocalContext.current
+
+    if (!ready) {
+        VoidXUnavailableNotice(
+            loadStatus = status.loadStatus,
+            error = status.error,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    } else {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx -> VoidXSurfaceView(ctx, VoidXService) },
+                onRelease = { view -> view.detach() },
+            )
+
+            VoidXBottomHud(
+                status = status,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp),
+            )
+        }
+    }
+}
+
+/** Collapsible layer panel placeholder. State survives rotation via rememberSaveable. */
+@Composable
+private fun VoidXLayersPanel(
+    context: ViewModeContext,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(true) }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .background(Color(0xFF1B1F2B))
+                .clickable(onClick = { expanded = !expanded }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Layers",
+                color = Color(0xFFEAF0FA),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = " · placeholder",
+                color = Color(0xFF9FB0CE),
+                fontSize = 10.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (expanded) "▾" else "▸",
+                color = Color(0xFF9FB0CE),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .background(Color(0xFF141720)),
+                shape = RoundedCornerShape(8.dp),
+                color = Color(0xFF1E222D),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "No layers yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFDCE5F5),
+                    )
+                    Text(
+                        text = "Visual layer tree comes in U1.2.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9FB0CE),
+                    )
+                }
             }
         }
     }
 }
 
+/** Collapsible inspector panel placeholder. State survives rotation via rememberSaveable. */
+@Composable
+private fun VoidXInspectorPanel(
+    context: ViewModeContext,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .background(Color(0xFF1B1F2B))
+                .clickable(onClick = { expanded = !expanded }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Inspector",
+                color = Color(0xFFEAF0FA),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = " · placeholder",
+                color = Color(0xFF9FB0CE),
+                fontSize = 10.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (expanded) "▾" else "▸",
+                color = Color(0xFF9FB0CE),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .background(Color(0xFF141720)),
+                shape = RoundedCornerShape(8.dp),
+                color = Color(0xFF1E222D),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Nothing selected.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFDCE5F5),
+                    )
+                    Text(
+                        text = "Selection inspector comes in U1.2.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9FB0CE),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Top bar with existing tool chips and file name. */
 @Composable
 private fun VoidXTopBar(
     fileName: String,
@@ -273,3 +520,5 @@ private fun VoidXUnavailableNotice(
         }
     }
 }
+
+
