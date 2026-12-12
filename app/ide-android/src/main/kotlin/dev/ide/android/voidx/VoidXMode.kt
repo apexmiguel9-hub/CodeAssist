@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -27,7 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -132,7 +131,6 @@ private fun WideLayout(
 
         Box(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxSize()
                 .clipToBounds(),
             contentAlignment = Alignment.Center,
@@ -165,7 +163,6 @@ private fun NarrowLayout(
 
         Box(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxSize()
                 .clipToBounds(),
             contentAlignment = Alignment.Center,
@@ -179,7 +176,7 @@ private fun NarrowLayout(
         }
 
         // Paneles colapsables: cuando están colapsados, solo ocupan su encabezado compacto
-        // (wrap content). El canvas conserva el resto del espacio vertical mediante weight(1f).
+        // (wrap content). El canvas conserva el resto del espacio vertical.
         Column(modifier = Modifier.fillMaxWidth()) {
             VoidXLayersPanel(context = context)
             VoidXInspectorPanel(context = context)
@@ -252,7 +249,6 @@ private fun VoidXLayersPanel(
                 color = Color(0xFF9FB0CE),
                 fontSize = 10.sp,
             )
-            Spacer(Modifier.weight(1f))
             Text(
                 text = if (expanded) "▾" else "▸",
                 color = Color(0xFF9FB0CE),
@@ -320,7 +316,6 @@ private fun VoidXInspectorPanel(
                 color = Color(0xFF9FB0CE),
                 fontSize = 10.sp,
             )
-            Spacer(Modifier.weight(1f))
             Text(
                 text = if (expanded) "▾" else "▸",
                 color = Color(0xFF9FB0CE),
