@@ -197,11 +197,15 @@ private fun CanvasZone(
     val androidContext = LocalContext.current
 
     if (!ready) {
-        VoidXUnavailableNotice(
-            loadStatus = status.loadStatus,
-            error = status.error,
-            modifier = Modifier.align(Alignment.Center),
-        )
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            VoidXUnavailableNotice(
+                loadStatus = status.loadStatus,
+                error = status.error,
+            )
+        }
     } else {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -213,12 +217,15 @@ private fun CanvasZone(
                 onRelease = { view -> view.detach() },
             )
 
-            VoidXBottomHud(
-                status = status,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp),
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                VoidXBottomHud(
+                    status = status,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
         }
     }
 }
