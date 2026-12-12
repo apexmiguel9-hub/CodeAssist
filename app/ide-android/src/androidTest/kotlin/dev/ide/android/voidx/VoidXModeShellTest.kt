@@ -31,9 +31,9 @@ class VoidXModeShellTest {
     @get:Rule
     val activityRule = createAndroidComposeRule<ComponentActivity>()
 
-    private val backend = StubBackend()
+    private val testBackend = StubBackend()
     private val viewModeContext = object : ViewModeContext {
-        override val backend: dev.ide.ui.backend.IdeBackend = backend
+        override val backend: dev.ide.ui.backend.IdeBackend = testBackend
         override val filePath = "/projects/sample/foo.kt"
         override val text = "fun main() {}"
         override fun replaceText(start: Int, end: Int, newText: String) {}
