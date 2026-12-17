@@ -1,19 +1,27 @@
-//! Dedicated render thread and synchronized `VoidXWorkspace` session host.
+//! Dedicated render thread and synchronized session host — concurrency "Model 2".
 //!
-//! Keeps `VoidXWorkspace` (and its `figcraft_engine::Session`) alive across `SurfaceView`
-//! destruction/recreation, mode switches (`Code <-> VoidX <-> Preview <-> Split`), rotation,
-//! and pause/resume lifecycle events.
+//! ALL UI/GPU state lives EXCLUSIVELY on the render thread:
+//! `VoidXWorkspace` (owns `FigApp`, which owns the single `Session`) + `egui::Context` +
+//! `GpuPresenter`. `SharedState` holds NO `FigApp`, NO `Session` and NO `egui::Context`, so it is
+//! `Send + Sync` and can cross into the render thread. JNI (main thread) communicates only through
+//! a command queue (`mpsc::Sender<Command>`) and a `Send + Sync` status snapshot
+//! (`Arc<Mutex<Value>>`). `FigApp` is `!Send`, so it never leaves the render thread.
+//!
+//! egui-wgpu is the single presentation path (A1): there is no separate canvas rasterizer path.
 
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use egui::{Context, RawInput};
+use egui_wgpu::ScreenDescriptor;
 use serde_json::{Value, json};
-use voidx_core::VoidXWorkspace;
 use voidx_core::engine::PointerKind;
-use voidx_render::{CanvasRasterizer, View, engine_render::RENDER_STACK};
+use voidx_render::engine_render::RENDER_STACK;
 
 use crate::renderer::{GpuPresenter, OwnedNativeWindow, PresentOutcome};
+use crate::voidx_egui_host::VoidXBackend;
+use crate::voidx_workspace::VoidXWorkspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerAction {
@@ -39,21 +47,17 @@ impl PointerAction {
     }
 }
 
+/// JNI (main thread) → render thread commands. Every variant is `Send` (strings + `Copy`/float
+/// payloads); no `FigApp`/`Session`/`egui::Context` crosses the boundary.
+enum Command {
+    Execute { command: String, params_json: String },
+    Pointer { action: PointerAction, x_px: f32, y_px: f32, dx_px: f32, dy_px: f32, scale_factor: f32 },
+}
+
 enum SurfaceOp {
-    Attach {
-        window: OwnedNativeWindow,
-        width: u32,
-        height: u32,
-        ack: mpsc::SyncSender<Result<(), String>>,
-    },
-    Resize {
-        width: u32,
-        height: u32,
-        ack: mpsc::SyncSender<()>,
-    },
-    Detach {
-        ack: mpsc::SyncSender<()>,
-    },
+    Attach { window: OwnedNativeWindow, width: u32, height: u32, ack: mpsc::SyncSender<Result<(), String>> },
+    Resize { width: u32, height: u32, ack: mpsc::SyncSender<()> },
+    Detach { ack: mpsc::SyncSender<()> },
     Shutdown,
 }
 
@@ -79,14 +83,20 @@ struct RenderTelemetry {
     last_error: Option<String>,
 }
 
+/// Shared between JNI (main thread) and the render thread. Contains NO `FigApp`, NO `Session` and
+/// NO `egui::Context` — those are render-thread exclusive. All fields are `Send + Sync`, so
+/// `Arc<SharedState>` can move into the render thread and be shared with JNI.
 struct SharedState {
-    workspace: Mutex<VoidXWorkspace>,
     control: Mutex<RenderControl>,
     wake: Condvar,
     telemetry: Mutex<RenderTelemetry>,
+    /// JNI → render command queue.
+    command_tx: mpsc::Sender<Command>,
+    /// render → JNI status snapshot (`serde_json::Value` is `Send + Sync`).
+    status: Arc<Mutex<Value>>,
 }
 
-/// Owns the persistent `VoidXWorkspace` and the dedicated 8 MiB-stack Vulkan/tiny-skia render thread.
+/// Owns the persistent render thread. `VoidXWorkspace` (FigApp + Session) lives exclusively there.
 pub struct SessionHost {
     shared: Arc<SharedState>,
     worker: Option<JoinHandle<()>>,
@@ -94,27 +104,23 @@ pub struct SessionHost {
 
 impl SessionHost {
     pub fn new() -> Result<Self, String> {
+        let (command_tx, command_rx) = mpsc::channel::<Command>();
         let shared = Arc::new(SharedState {
-            workspace: Mutex::new(VoidXWorkspace::new()),
-            control: Mutex::new(RenderControl {
-                density: 1.0,
-                ..Default::default()
-            }),
+            control: Mutex::new(RenderControl { density: 1.0, ..Default::default() }),
             wake: Condvar::new(),
             telemetry: Mutex::new(RenderTelemetry::default()),
+            command_tx,
+            status: Arc::new(Mutex::new(json!({}))),
         });
 
         let thread_shared = Arc::clone(&shared);
         let worker = std::thread::Builder::new()
             .name("voidx-render".to_string())
             .stack_size(RENDER_STACK)
-            .spawn(move || render_loop(thread_shared))
+            .spawn(move || render_loop(thread_shared, command_rx))
             .map_err(|e| format!("failed to spawn voidx-render thread: {e}"))?;
 
-        Ok(Self {
-            shared,
-            worker: Some(worker),
-        })
+        Ok(Self { shared, worker: Some(worker) })
     }
 
     pub fn attach_surface(
@@ -124,16 +130,9 @@ impl SessionHost {
         height: u32,
         density: f32,
     ) -> Result<(), String> {
-        let safe_density = if density.is_finite() && density > 0.0 {
-            density
-        } else {
-            1.0
-        };
+        let safe_density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
         let w = width.max(1);
         let h = height.max(1);
-        if let Ok(mut ws) = self.shared.workspace.lock() {
-            ws.set_viewport_logical(f64::from(w) / f64::from(safe_density), f64::from(h) / f64::from(safe_density));
-        }
 
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         {
@@ -143,12 +142,7 @@ impl SessionHost {
                 .lock()
                 .map_err(|_| "render control poisoned".to_string())?;
             ctrl.density = safe_density;
-            ctrl.pending_ops.push(SurfaceOp::Attach {
-                window,
-                width: w,
-                height: h,
-                ack: ack_tx,
-            });
+            ctrl.pending_ops.push(SurfaceOp::Attach { window, width: w, height: h, ack: ack_tx });
             ctrl.dirty = true;
             self.shared.wake.notify_all();
         }
@@ -159,25 +153,14 @@ impl SessionHost {
     }
 
     pub fn resize(&self, width: u32, height: u32, density: f32) {
-        let safe_density = if density.is_finite() && density > 0.0 {
-            density
-        } else {
-            1.0
-        };
+        let safe_density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
         let w = width.max(1);
         let h = height.max(1);
-        if let Ok(mut ws) = self.shared.workspace.lock() {
-            ws.set_viewport_logical(f64::from(w) / f64::from(safe_density), f64::from(h) / f64::from(safe_density));
-        }
 
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         if let Ok(mut ctrl) = self.shared.control.lock() {
             ctrl.density = safe_density;
-            ctrl.pending_ops.push(SurfaceOp::Resize {
-                width: w,
-                height: h,
-                ack: ack_tx,
-            });
+            ctrl.pending_ops.push(SurfaceOp::Resize { width: w, height: h, ack: ack_tx });
             ctrl.dirty = true;
             self.shared.wake.notify_all();
         } else {
@@ -217,6 +200,8 @@ impl SessionHost {
         }
     }
 
+    /// JNI pointer → command queue. The render thread applies it to the session (px→dp conversion
+    /// happens there, where the current density is known).
     pub fn pointer(
         &self,
         action: PointerAction,
@@ -226,75 +211,37 @@ impl SessionHost {
         dy_px: f32,
         scale_factor: f32,
     ) {
-        let density = self
-            .shared
-            .control
-            .lock()
-            .map(|c| c.density.max(0.5))
-            .unwrap_or(1.0);
-        let d = f64::from(density);
-
-        let result = if let Ok(mut ws) = self.shared.workspace.lock() {
-            match action {
-                PointerAction::Down => ws.pointer(PointerKind::Down, f64::from(x_px) / d, f64::from(y_px) / d),
-                PointerAction::Move => ws.pointer(PointerKind::Move, f64::from(x_px) / d, f64::from(y_px) / d),
-                PointerAction::Up => ws.pointer(PointerKind::Up, f64::from(x_px) / d, f64::from(y_px) / d),
-                PointerAction::Cancel => {
-                    ws.cancel_gesture();
-                    Ok(())
-                }
-                PointerAction::DoubleTap => {
-                    ws.pointer(PointerKind::DoubleClick, f64::from(x_px) / d, f64::from(y_px) / d)
-                }
-                PointerAction::PanZoom => {
-                    ws.cancel_gesture();
-                    ws.pan_zoom(
-                        f64::from(dx_px) / d,
-                        f64::from(dy_px) / d,
-                        f64::from(scale_factor),
-                        f64::from(x_px) / d,
-                        f64::from(y_px) / d,
-                    )
-                }
-            }
-        } else {
-            Err("workspace lock poisoned".to_string())
-        };
-
-        if let Err(err) = result {
-            log::warn!("voidx pointer({action:?}) failed: {err}");
-        }
+        let _ = self.shared.command_tx.send(Command::Pointer { action, x_px, y_px, dx_px, dy_px, scale_factor });
         self.request_render();
     }
 
+    /// JNI execute. `voidx.status` reads the render-thread snapshot synchronously (fast, no session
+    /// access from this thread); other commands are queued (fire-and-forget) and applied on the
+    /// render thread. Returns the JSON string Kotlin expects.
     pub fn execute(&self, command: &str, params_json: &str) -> String {
-        let exec_res = match self.shared.workspace.lock() {
-            Ok(mut ws) => ws.execute(command, params_json),
-            Err(_) => Err("workspace lock poisoned".to_string()),
-        };
-
-        if command != "voidx.status" {
-            self.request_render();
+        if command == "voidx.status" {
+            let mut data = self
+                .shared
+                .status
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_else(|_| json!({}));
+            let tel = self
+                .shared
+                .telemetry
+                .lock()
+                .map(|t| t.clone())
+                .unwrap_or_default();
+            attach_telemetry(&mut data, &tel);
+            return json!({ "ok": true, "data": data }).to_string();
         }
 
-        let tel = self
+        let _ = self
             .shared
-            .telemetry
-            .lock()
-            .map(|t| t.clone())
-            .unwrap_or_default();
-
-        match exec_res {
-            Ok(mut val) => {
-                if command == "voidx.status" {
-                    attach_telemetry(&mut val, &tel);
-                } else if let Some(status) = val.get_mut("status") {
-                    attach_telemetry(status, &tel);
-                }
-                json!({ "ok": true, "data": val }).to_string()
-            }
-            Err(err) => json!({ "ok": false, "error": err }).to_string(),
-        }
+            .command_tx
+            .send(Command::Execute { command: command.to_string(), params_json: params_json.to_string() });
+        self.request_render();
+        json!({ "ok": true, "data": { "queued": true } }).to_string()
     }
 }
 
@@ -325,9 +272,29 @@ fn attach_telemetry(val: &mut Value, tel: &RenderTelemetry) {
     }
 }
 
-fn render_loop(shared: Arc<SharedState>) {
+fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>) {
     let mut presenter = GpuPresenter::new();
-    let mut rasterizer = CanvasRasterizer::default();
+    let egui_ctx = Context::default();
+
+    // Defensive: install fonts before the first ui() (figcraft-android does the same to avoid a
+    // startup abort when the theme names a font family before fonts are installed).
+    figcraft_ui_egui::theme::install_fonts(&egui_ctx, false, 0);
+
+    // VoidXWorkspace (owns FigApp → Session) lives EXCLUSIVELY here, on the render thread.
+    let mut workspace = VoidXWorkspace::new(Box::new(VoidXBackend));
+
+    // Repaint callback: wakes the render loop when egui — or a render_worker background thread —
+    // requests a repaint (progressive canvas). Captures ONLY the Send+Sync wake mechanism; never
+    // the !Send VoidXWorkspace/FigApp/Session/Context.
+    let shared_cb = Arc::clone(&shared);
+    egui_ctx.set_request_repaint_callback(Box::new(move |_info| {
+        if let Ok(mut ctrl) = shared_cb.control.lock() {
+            ctrl.dirty = true;
+            shared_cb.wake.notify_all();
+        }
+    }));
+
+    let mut egui_renderer_ready = false;
 
     loop {
         let (ops, should_render, density) = {
@@ -355,36 +322,49 @@ fn render_loop(shared: Arc<SharedState>) {
         let mut exit = false;
         for op in ops {
             match op {
-                SurfaceOp::Attach {
-                    window,
-                    width,
-                    height,
-                    ack,
-                } => {
+                SurfaceOp::Attach { window, width, height, ack } => {
                     let res = presenter.attach_surface(window, width, height);
-                    if let Err(ref e) = res {
-                        log::error!("voidx attach_surface error: {e}");
-                        if let Ok(mut tel) = shared.telemetry.lock() {
-                            tel.last_error = Some(e.clone());
+                    match res {
+                        Ok(()) => {
+                            let d = f64::from(density);
+                            workspace.set_viewport_logical(f64::from(width) / d, f64::from(height) / d);
+                            if !egui_renderer_ready {
+                                match presenter.init_egui_renderer() {
+                                    Ok(()) => egui_renderer_ready = true,
+                                    Err(e) => {
+                                        log::error!("voidx init_egui_renderer error: {e}");
+                                        if let Ok(mut tel) = shared.telemetry.lock() {
+                                            tel.last_error = Some(e);
+                                        }
+                                    }
+                                }
+                            }
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                let (adapter, backend, format) = presenter.info();
+                                tel.adapter_name = adapter.map(str::to_string);
+                                tel.backend_name = backend.map(str::to_string);
+                                tel.surface_format = format.map(str::to_string);
+                                tel.has_surface = true;
+                                tel.last_error = None;
+                            }
                         }
-                    } else if let Ok(mut tel) = shared.telemetry.lock() {
-                        let (adapter, backend, format) = presenter.info();
-                        tel.adapter_name = adapter.map(str::to_string);
-                        tel.backend_name = backend.map(str::to_string);
-                        tel.surface_format = format.map(str::to_string);
-                        tel.has_surface = presenter.has_surface();
-                        tel.last_error = None;
+                        Err(ref e) => {
+                            log::error!("voidx attach_surface error: {e}");
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.last_error = Some(e.clone());
+                            }
+                        }
                     }
-                    rasterizer.clear();
                     let _ = ack.send(res);
                 }
                 SurfaceOp::Resize { width, height, ack } => {
                     presenter.resize(width, height);
+                    let d = f64::from(density);
+                    workspace.set_viewport_logical(f64::from(width) / d, f64::from(height) / d);
                     let _ = ack.send(());
                 }
                 SurfaceOp::Detach { ack } => {
                     presenter.detach_surface();
-                    rasterizer.clear();
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.has_surface = false;
                     }
@@ -400,56 +380,104 @@ fn render_loop(shared: Arc<SharedState>) {
             break;
         }
 
-        if !should_render || !presenter.has_surface() {
+        // Drain JNI commands → workspace (render thread applies them to the session).
+        while let Ok(cmd) = command_rx.try_recv() {
+            match cmd {
+                Command::Execute { command, params_json } => {
+                    if let Err(e) = workspace.execute(&command, &params_json) {
+                        log::warn!("voidx execute({command}) failed: {e}");
+                    }
+                }
+                Command::Pointer { action, x_px, y_px, dx_px, dy_px, scale_factor } => {
+                    let d = f64::from(density);
+                    let result = match action {
+                        PointerAction::Down => workspace.pointer(PointerKind::Down, f64::from(x_px) / d, f64::from(y_px) / d),
+                        PointerAction::Move => workspace.pointer(PointerKind::Move, f64::from(x_px) / d, f64::from(y_px) / d),
+                        PointerAction::Up => workspace.pointer(PointerKind::Up, f64::from(x_px) / d, f64::from(y_px) / d),
+                        PointerAction::Cancel => {
+                            workspace.cancel_gesture();
+                            Ok(())
+                        }
+                        PointerAction::DoubleTap => workspace.pointer(PointerKind::DoubleClick, f64::from(x_px) / d, f64::from(y_px) / d),
+                        PointerAction::PanZoom => {
+                            workspace.cancel_gesture();
+                            workspace.pan_zoom(
+                                f64::from(dx_px) / d,
+                                f64::from(dy_px) / d,
+                                f64::from(scale_factor),
+                                f64::from(x_px) / d,
+                                f64::from(y_px) / d,
+                            )
+                        }
+                    };
+                    if let Err(err) = result {
+                        log::warn!("voidx pointer({action:?}) failed: {err}");
+                    }
+                }
+            }
+        }
+
+        if !should_render || !presenter.has_surface() || !egui_renderer_ready {
             continue;
         }
 
         let Some((surf_w, surf_h)) = presenter.surface_size() else {
             continue;
         };
-        let max_side = presenter.max_texture_side();
-        let render_w = surf_w.min(max_side).max(1);
-        let render_h = surf_h.min(max_side).max(1);
 
-        let snapshot = {
-            let Ok(ws) = shared.workspace.lock() else {
-                continue;
-            };
-            let Ok(ds) = ws.session.ds() else {
-                continue;
-            };
-            let view = View {
-                origin: ds.view.origin(),
-                scale: ds.view.zoom.max(1e-6) * f64::from(density),
-                width: render_w,
-                height: render_h,
-            };
-            (ds.doc.clone(), ds.page, view, ds.selection.clone())
+        // egui RawInput: surface size in points + device density as native pixels_per_point.
+        let ppp = density.max(0.5);
+        let mut raw_input = RawInput {
+            viewport_id: egui::ViewportId::ROOT,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(f32::from(surf_w) / ppp, f32::from(surf_h) / ppp),
+            )),
+            ..Default::default()
         };
+        raw_input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
 
+        // Run the egui frame. FigApp uses its own self.session internally (Strategy A: FigApp owns
+        // Session). The closure captures only `workspace.fig_app` (disjoint field borrow).
         let t0 = Instant::now();
-        let (doc, page, view, selection) = snapshot;
-        if let Some(frame) = rasterizer.rasterize(&doc, page, &view, &selection) {
-            match presenter.present(frame.width, frame.height, &frame.rgba) {
-                Err(err) => {
-                    log::error!("voidx present error: {err}");
-                    if let Ok(mut tel) = shared.telemetry.lock() {
-                        tel.last_error = Some(err);
-                    }
+        let full_output = egui_ctx.run_ui(raw_input, |ui| {
+            workspace.fig_app.ui(ui);
+        });
+
+        // Publish the status snapshot for JNI (Send + Sync).
+        let status = workspace.status_json();
+        if let Ok(mut s) = shared.status.lock() {
+            *s = status;
+        }
+
+        // A1 render: tessellate + present via egui-wgpu (single presentation path).
+        let clipped = egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+        let screen_descriptor = ScreenDescriptor {
+            size_in_pixels: [surf_w, surf_h],
+            pixels_per_point: full_output.pixels_per_point,
+        };
+        match presenter.present(&clipped, &screen_descriptor, &full_output.textures_delta) {
+            Err(err) => {
+                log::error!("voidx present error: {err}");
+                if let Ok(mut tel) = shared.telemetry.lock() {
+                    tel.last_error = Some(err);
                 }
-                Ok(PresentOutcome::NeedsRedraw) => {
-                    if let Ok(mut ctrl) = shared.control.lock() {
-                        ctrl.dirty = true;
-                    }
+            }
+            Ok(PresentOutcome::NeedsRedraw) => {
+                if let Ok(mut ctrl) = shared.control.lock() {
+                    ctrl.dirty = true;
                 }
-                Ok(PresentOutcome::Presented) => {
-                    if let Ok(mut tel) = shared.telemetry.lock() {
-                        tel.frame_count += 1;
-                        tel.last_render_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        tel.last_work = frame.work.to_string();
-                        tel.has_surface = true;
-                        tel.last_error = None;
-                    }
+            }
+            Ok(PresentOutcome::Presented) => {
+                if let Ok(mut tel) = shared.telemetry.lock() {
+                    tel.frame_count += 1;
+                    tel.last_render_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    tel.has_surface = true;
+                    tel.last_error = None;
                 }
             }
         }

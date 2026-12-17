@@ -1,9 +1,16 @@
 //! Vulkan `wgpu` 30.0.1 surface presenter and owned `ANativeWindow` wrapper.
+//!
+//! A1 rendering: `egui-wgpu` is the SINGLE presentation path for both the document and the UI.
+//! There is no separate canvas rasterizer path, no document texture upload, and no fullscreen
+//! triangle pipeline — egui draws everything onto the one existing `Device`/`Queue`/`Surface`.
+//! The PowerVR workaround lives in the wgpu fork and is untouched here.
 
-use std::borrow::Cow;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
+use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+use epaint::textures::TexturesDelta;
+use epaint::ClippedPrimitive;
 use wgpu::CurrentSurfaceTexture;
 
 /// RAII wrapper around an acquired Android `ANativeWindow*`.
@@ -42,52 +49,13 @@ impl Drop for OwnedNativeWindow {
     }
 }
 
-const PRESENT_WGSL: &str = r#"
-struct VsOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-    var out: VsOut;
-    // Full-screen triangle covering NDC [-1, 1] x [-1, 1].
-    let x = f32((vid & 1u) << 2u) - 1.0;
-    let y = f32((vid & 2u) << 1u) - 1.0;
-    out.pos = vec4<f32>(x, y, 0.0, 1.0);
-    // Map NDC y=+1 -> uv.y=0 (top), NDC y=-1 -> uv.y=1 (bottom).
-    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-    return out;
-}
-
-@group(0) @binding(0) var t_canvas: texture_2d<f32>;
-@group(0) @binding(1) var s_canvas: sampler;
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let tex = textureSample(t_canvas, s_canvas, in.uv);
-    return vec4<f32>(tex.rgb, 1.0);
-}
-"#;
-
 struct GpuState {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    pipeline: wgpu::RenderPipeline,
     surface_format: wgpu::TextureFormat,
     adapter_name: String,
     backend_name: String,
-}
-
-struct CanvasTexture {
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    texture: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
 }
 
 /// Active Vulkan swapchain and backing window.
@@ -96,7 +64,6 @@ struct CanvasTexture {
 struct ActiveSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    canvas_tex: Option<CanvasTexture>,
     _window: OwnedNativeWindow,
 }
 
@@ -112,20 +79,46 @@ pub struct GpuPresenter {
     instance: wgpu::Instance,
     gpu: Option<GpuState>,
     active: Option<ActiveSurface>,
+    /// egui renderer, created after the first successful `attach_surface` so it shares the same
+    /// `Device`/`Queue` as the Vulkan presenter. Single owner: no second surface, no second
+    /// swapchain, no second Device/Queue.
+    egui_renderer: Option<Renderer>,
 }
 
 impl GpuPresenter {
     pub fn new() -> Self {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::VULKAN;
-        // Keep InstanceFlags empty on mobile Vulkan drivers; PowerVR fork patch also guards 0x1010.
+        // Keep InstanceFlags empty on mobile Vulkan drivers; the PowerVR fork patch also guards
+        // vendor 0x1010 in SPIR-V debug-info generation. Do not alter that workaround here.
         desc.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(desc);
-        Self {
-            instance,
-            gpu: None,
-            active: None,
-        }
+        Self { instance, gpu: None, active: None, egui_renderer: None }
+    }
+
+    /// Initialize the egui renderer with the same `Device` and `Queue` as the Vulkan presenter.
+    /// Must be called after the first successful `attach_surface` so a `Device` and surface format
+    /// exist. `output_color_format` matches the surface format so egui-wgpu's pipeline is
+    /// compatible.
+    pub fn init_egui_renderer(&mut self) -> Result<(), String> {
+        let gpu = self.gpu.as_ref().ok_or_else(|| "GPU not initialized".to_string())?;
+        let surface_format = self
+            .active
+            .as_ref()
+            .map(|a| a.config.format)
+            .unwrap_or(wgpu::TextureFormat::Rgba8Unorm);
+        let renderer = Renderer::new(
+            &gpu.device,
+            surface_format,
+            RendererOptions {
+                dithering: false,
+                depth_stencil_format: None,
+                msaa_samples: 1,
+                predictable_texture_filtering: true,
+            },
+        );
+        self.egui_renderer = Some(renderer);
+        Ok(())
     }
 
     pub fn has_surface(&self) -> bool {
@@ -148,10 +141,7 @@ impl GpuPresenter {
     pub fn info(&self) -> (Option<&str>, Option<&str>, Option<&str>) {
         let adapter = self.gpu.as_ref().map(|g| g.adapter_name.as_str());
         let backend = self.gpu.as_ref().map(|g| g.backend_name.as_str());
-        let format = self
-            .active
-            .as_ref()
-            .map(|a| format_name(a.config.format));
+        let format = self.active.as_ref().map(|a| format_name(a.config.format));
         (adapter, backend, format)
     }
 
@@ -193,12 +183,7 @@ impl GpuPresenter {
         config.height = height;
         surface.configure(&gpu.device, &config);
 
-        self.active = Some(ActiveSurface {
-            surface,
-            config,
-            canvas_tex: None,
-            _window: window,
-        });
+        self.active = Some(ActiveSurface { surface, config, _window: window });
         Ok(())
     }
 
@@ -215,63 +200,23 @@ impl GpuPresenter {
         active.surface.configure(&gpu.device, &active.config);
     }
 
-    pub fn present(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<PresentOutcome, String> {
-        let Some(gpu) = self.gpu.as_ref() else {
-            return Err("GPU not initialized".into());
-        };
+    /// Render one A1 frame: egui-wgpu is the single presentation path for the whole interface and
+    /// document, onto the one existing surface. Order (verified against the egui-wgpu reference
+    /// integration, `egui-wgpu/src/winit.rs`): acquire frame → update textures (BEFORE painting) →
+    /// update buffers → one render pass (Clear + egui with `forget_lifetime`) → submit (user command
+    /// buffers first, then the main one) → free textures (AFTER submit) → present.
+    pub fn present(
+        &mut self,
+        egui_paint_jobs: &[ClippedPrimitive],
+        egui_screen_descriptor: &ScreenDescriptor,
+        textures_delta: &TexturesDelta,
+    ) -> Result<PresentOutcome, String> {
+        let gpu = self.gpu.as_ref().ok_or_else(|| "GPU not initialized".to_string())?;
         let Some(active) = self.active.as_mut() else {
             return Ok(PresentOutcome::Presented);
         };
 
-        let tex_format = if is_srgb(active.config.format) {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        } else {
-            wgpu::TextureFormat::Rgba8Unorm
-        };
-
-        let needs_tex = active.canvas_tex.as_ref().is_none_or(|t| {
-            t.width != width || t.height != height || t.format != tex_format
-        });
-        if needs_tex {
-            active.canvas_tex = Some(create_canvas_texture(
-                &gpu.device,
-                &gpu.bind_group_layout,
-                &gpu.sampler,
-                width,
-                height,
-                tex_format,
-            ));
-        }
-
-        let canvas_tex = active
-            .canvas_tex
-            .as_ref()
-            .ok_or_else(|| "missing canvas texture".to_string())?;
-
-        let expected_len = (width as usize) * (height as usize) * 4;
-        if rgba.len() < expected_len {
-            return Err(format!(
-                "pixel buffer too small: got {}, expected {}",
-                rgba.len(),
-                expected_len
-            ));
-        }
-
-        gpu.queue.write_texture(
-            canvas_tex.texture.as_image_copy(),
-            &rgba[..expected_len],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-
+        // Acquire the swapchain frame.
         let frame = match active.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) => frame,
             CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -283,34 +228,51 @@ impl GpuPresenter {
                 active.surface.configure(&gpu.device, &active.config);
                 return Ok(PresentOutcome::NeedsRedraw);
             }
-            CurrentSurfaceTexture::Timeout => {
-                return Ok(PresentOutcome::NeedsRedraw);
-            }
-            CurrentSurfaceTexture::Occluded => {
-                return Ok(PresentOutcome::Presented);
-            }
+            CurrentSurfaceTexture::Timeout => return Ok(PresentOutcome::NeedsRedraw),
+            CurrentSurfaceTexture::Occluded => return Ok(PresentOutcome::Presented),
             CurrentSurfaceTexture::Lost => {
                 let surface = Self::create_surface(&self.instance, &active._window)?;
                 active.surface = surface;
                 active.surface.configure(&gpu.device, &active.config);
                 return Ok(PresentOutcome::NeedsRedraw);
             }
-            CurrentSurfaceTexture::Validation => {
-                return Err("wgpu surface validation error".into());
-            }
+            CurrentSurfaceTexture::Validation => return Err("wgpu surface validation error".into()),
         };
 
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // 1) Upload new/changed egui textures BEFORE painting (textures_delta.set).
+        if let Some(renderer) = self.egui_renderer.as_mut() {
+            for (id, deltas) in textures_delta.set.iter() {
+                for delta in deltas.iter() {
+                    renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+                }
+            }
+        }
+
         let mut encoder = gpu
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("voidx-present-encoder"),
-            });
-        {
-            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("voidx-present-pass"),
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("voidx-frame") });
+
+        // 2) Upload uniform/vertex/index buffers; returns user command buffers from paint callbacks
+        //    (empty for egui's standard mesh path).
+        let user_cmd_bufs: Vec<wgpu::CommandBuffer> = match self.egui_renderer.as_mut() {
+            Some(renderer) => renderer.update_buffers(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                egui_paint_jobs,
+                egui_screen_descriptor,
+            ),
+            None => Vec::new(),
+        };
+
+        // 3) One render pass: Clear then egui on top. `forget_lifetime()` yields a
+        //    `RenderPass<'static>` as required by egui-wgpu; the pass temporary is dropped at the end
+        //    of the statement, re-locking the encoder for `finish()`.
+        if let Some(renderer) = self.egui_renderer.as_mut() {
+            let egui_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("voidx-egui"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
@@ -325,11 +287,21 @@ impl GpuPresenter {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(&gpu.pipeline);
-            rpass.set_bind_group(0, &canvas_tex.bind_group, &[]);
-            rpass.draw(0..3, 0..1);
+            renderer.render(&mut egui_pass.forget_lifetime(), egui_paint_jobs, egui_screen_descriptor);
         }
-        gpu.queue.submit(Some(encoder.finish()));
+
+        // 4) Submit: user-defined command buffers first, then the main encoded buffer.
+        let encoded = encoder.finish();
+        gpu.queue.submit(user_cmd_bufs.into_iter().chain([encoded]));
+
+        // 5) Free textures AFTER submit (they may still be referenced by the submitted frame).
+        if let Some(renderer) = self.egui_renderer.as_mut() {
+            for id in textures_delta.free.iter() {
+                renderer.free_texture(id);
+            }
+        }
+
+        // 6) Present the acquired frame to the swapchain.
         gpu.queue.present(frame);
         Ok(PresentOutcome::Presented)
     }
@@ -385,129 +357,14 @@ impl GpuPresenter {
         let surface_format = pick_surface_format(&caps.formats)
             .ok_or_else(|| "surface reported no supported Vulkan texture formats".to_string())?;
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("voidx-present-shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(PRESENT_WGSL)),
-        });
-
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("voidx-canvas-bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            multisampled: false,
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("voidx-present-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voidx-present-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(surface_format.into())],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("voidx-canvas-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
         Ok(GpuState {
             adapter,
             device,
             queue,
-            bind_group_layout,
-            sampler,
-            pipeline,
             surface_format,
             adapter_name: info.name,
             backend_name: format!("{:?}", info.backend),
         })
-    }
-}
-
-fn create_canvas_texture(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-) -> CanvasTexture {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("voidx-canvas-texture"),
-        size: wgpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("voidx-canvas-bg"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    CanvasTexture {
-        width: width.max(1),
-        height: height.max(1),
-        format,
-        texture,
-        bind_group,
     }
 }
 
@@ -523,13 +380,6 @@ fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureF
         }
     }
     formats.first().copied()
-}
-
-fn is_srgb(fmt: wgpu::TextureFormat) -> bool {
-    matches!(
-        fmt,
-        wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
-    )
 }
 
 fn format_name(fmt: wgpu::TextureFormat) -> &'static str {

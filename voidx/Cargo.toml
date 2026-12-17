@@ -29,6 +29,14 @@ figcraft-engine = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", 
 # Pinned wgpu 30.0.1 fork with the PowerVR (vendor_id == 0x1010) SPIR-V debug info fix.
 wgpu = { git = "https://github.com/apexmiguel9-hub/wgpu.git", rev = "5e615d45c26e80085cb88373669ce059ad16b601", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 
+# egui 0.37 from VoidXStudio's fork — same revision as VoidXStudio's UI crate.
+# Updated to dcd4de1f which includes craft/ patches E5, E9, E22, E32 needed by craft-ui:
+#   Style::right_to_left (E9), ime_context / IMEOutput (E22, helper layer), Event::ImeResetRetired (E32).
+egui = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df", default-features = false }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df", default-features = false }
+figcraft-ui-egui = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "5c3f029eb333e241126b554efe915383b1d84802" }
+
 tiny-skia = "0.12"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -57,3 +65,18 @@ debug = "line-tables-only"
 # Keep krilla aligned with VoidXStudio's reviewed craft-libs fork commit.
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "e11f9d9aebea5f6b8e74643c1ea1ed172ba5f545" }
 wgpu = { git = "https://github.com/apexmiguel9-hub/wgpu.git", rev = "5e615d45c26e80085cb88373669ce059ad16b601" }
+
+# Unify all egui family crates on storytold/egui dcd4de1f so craft-ui (from craft-libs e11f9d9)
+# and figcraft-ui-egui see exactly one instance of egui/epaint/ecolor/emath/etc. This overrides
+# craft-libs' own [patch.crates-io] which still points at egui 6d518fc.
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df" }
