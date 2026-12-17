@@ -431,7 +431,7 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
             viewport_id: egui::ViewportId::ROOT,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(f32::from(surf_w) / ppp, f32::from(surf_h) / ppp),
+                egui::vec2(surf_w as f32 / ppp, surf_h as f32 / ppp),
             )),
             ..Default::default()
         };
