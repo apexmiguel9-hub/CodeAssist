@@ -39,7 +39,7 @@
 //! `nativePointer`, `Command::Pointer`, `PointerAction` and the `SessionAdapter` pointer methods.
 //! Until then, flipping `inputRoute` to `LegacySemantic` is a one-line rollback.
 
-use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
+use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 
 /// Touch phase as sent from Kotlin over JNI. Mirrors [`egui::TouchPhase`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +151,57 @@ pub fn record_to_egui_events(rec: InputRecord, ppp: f32) -> Vec<Event> {
     events
 }
 
+/// IME event kinds coming from the Kotlin `InputConnection` bridge (Phase 4c Bug C). These mirror
+/// what egui-winit forwards from winit's `Ime` events; the render thread converts them to
+/// `egui::Event::Ime` / `Event::Key` exclusively on that thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImeKindSend {
+    Preedit = 0,
+    Commit = 1,
+    DeleteSurrounding = 2,
+    Enter = 3,
+}
+
+impl ImeKindSend {
+    pub fn from_i32(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::Preedit),
+            1 => Some(Self::Commit),
+            2 => Some(Self::DeleteSurrounding),
+            3 => Some(Self::Enter),
+            _ => None,
+        }
+    }
+}
+
+/// Convert one IME record into the egui events the text-edit widgets consume.
+///
+/// `Preedit` carries no active range: Android's `setComposingText` does not report the composing
+/// range (egui-winit derives one from winit's byte range; `None` keeps the whole composition
+/// provisional, which egui renders as the in-progress text). `Enter` maps to a primary Enter key
+/// press — the same event egui-winit sends for the keyboard's enter — so text edits can commit
+/// lines. `DeleteSurrounding` carries Android's character counts verbatim.
+pub fn ime_to_egui_events(kind: ImeKindSend, text: &str, before: u32, after: u32) -> Vec<Event> {
+    match kind {
+        ImeKindSend::Preedit => vec![Event::Ime(ImeEvent::Preedit {
+            text: text.to_string(),
+            active_range_chars: None,
+        })],
+        ImeKindSend::Commit => vec![Event::Ime(ImeEvent::Commit(text.to_string()))],
+        ImeKindSend::DeleteSurrounding => vec![Event::Ime(ImeEvent::DeleteSurrounding {
+            before_chars: before as usize,
+            after_chars: after as usize,
+        })],
+        ImeKindSend::Enter => vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +243,33 @@ mod tests {
         let events = record_to_egui_events(record(TouchPhaseSend::Cancel, true), 1.0);
         assert_eq!(events.len(), 2);
         assert!(matches!(&events[1], Event::PointerGone));
+    }
+
+    #[test]
+    fn ime_records_map_to_egui_events() {
+        assert!(matches!(
+            ime_to_egui_events(ImeKindSend::Commit, "hola", 0, 0)[0],
+            Event::Ime(ImeEvent::Commit(_))
+        ));
+        assert!(matches!(
+            ime_to_egui_events(ImeKindSend::Preedit, "pre", 0, 0)[0],
+            Event::Ime(ImeEvent::Preedit { .. })
+        ));
+        assert!(matches!(
+            ime_to_egui_events(ImeKindSend::DeleteSurrounding, "", 1, 0)[0],
+            Event::Ime(ImeEvent::DeleteSurrounding {
+                before_chars: 1,
+                after_chars: 0
+            })
+        ));
+        assert!(matches!(
+            ime_to_egui_events(ImeKindSend::Enter, "", 0, 0)[0],
+            Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                ..
+            }
+        ));
     }
 
     #[test]

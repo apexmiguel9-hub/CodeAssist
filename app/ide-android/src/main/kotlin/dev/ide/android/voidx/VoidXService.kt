@@ -31,6 +31,8 @@ data class VoidXSessionStatus(
     val hasSurface: Boolean = false,
     val paused: Boolean = false,
     val error: String? = null,
+    /** Phase 4c Bug C: egui's focused text edit wants the soft keyboard this frame. */
+    val imeRequested: Boolean = false,
 )
 
 /**
@@ -195,11 +197,59 @@ object VoidXService {
         }
     }
 
+    /**
+     * Phase 4c Bug C: forward one IME record (from the SurfaceView's `InputConnection`) to the
+     * render thread, which converts it to egui IME/Key events. Fire-and-forget; egui repaints on
+     * its own after the edit changes (its repaint callback wakes the loop).
+     */
+    fun sendIme(kind: Int, text: String = "", before: Int = 0, after: Int = 0) {
+        val handle = sessionHandle
+        if (handle == 0L) return
+        VoidXJni.nativeIme(handle, kind, text, before, after)
+    }
+
     fun execute(command: String, paramsJson: String = "{}"): Boolean {
         val handle = sessionHandle
         if (handle == 0L) return false
         val raw = VoidXJni.nativeExecute(handle, command, paramsJson)
         return applyResponse(raw)
+    }
+
+    /**
+     * The live [VoidXSurfaceView] while the visual editor mode is on screen (Phase 4c Bug C).
+     * egui reports its keyboard need through the status snapshot (`imeRequested`); the render
+     * thread never calls JNI, so the Kotlin side polls that snapshot ([pumpIme]) and drives
+     * Android's `InputMethodManager`. Main thread only.
+     */
+    @Volatile
+    private var surfaceView: VoidXSurfaceView? = null
+
+    fun attachView(view: VoidXSurfaceView) {
+        surfaceView = view
+    }
+
+    /** Mode exit / view disposal: hide the keyboard, forget the view, detach the surface. */
+    fun releaseView(view: VoidXSurfaceView) {
+        if (surfaceView === view) {
+            surfaceView = null
+            view.setImeEditing(false)
+        }
+        view.detach()
+    }
+
+    /**
+     * Sync the soft keyboard with egui's IME request. Called on a ~150 ms cadence while the VoidX
+     * mode is composed ([VoidXMode]); [refreshStatus] picks up the newest rendered frame's
+     * snapshot, so the keyboard follows the editor within one poll even if the tap frame had not
+     * published yet when the touch ended.
+     */
+    fun pumpIme() {
+        refreshStatus()
+        val view = surfaceView ?: return
+        val want = status.imeRequested
+        if (want != view.imeEditing) {
+            view.setImeEditing(want)
+        }
     }
 
     fun refreshStatus() {
@@ -255,6 +305,7 @@ object VoidXService {
                 hasSurface = snapshot.optBoolean("hasSurface", status.hasSurface),
                 paused = snapshot.optBoolean("paused", status.paused),
                 error = snapshot.optString("lastError", "").takeIf { it.isNotEmpty() },
+                imeRequested = snapshot.optBoolean("imeRequested", status.imeRequested),
             )
             true
         }.getOrElse {

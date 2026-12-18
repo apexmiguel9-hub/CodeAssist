@@ -10,7 +10,7 @@ use jni::EnvUnowned;
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 
-use crate::input::{InputRecord, TouchPhaseSend};
+use crate::input::{ImeKindSend, InputRecord, TouchPhaseSend};
 use crate::renderer::OwnedNativeWindow;
 use crate::session_host::{PointerAction, SessionHost};
 
@@ -223,6 +223,32 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeInput<'caller>(
         emulate_pointer: emulate,
     };
     let _ = catch_unwind(AssertUnwindSafe(|| host.input(record)));
+}
+
+/// Phase 4c Bug C: one IME record from the Kotlin `InputConnection` (soft keyboard) → command
+/// queue. Primitives + one string; the render thread converts it to `egui::Event::Ime`/`Key`.
+/// Same guard pattern as `nativePointer`/`nativeInput` (existing `host_from_handle` boundary
+/// helper + panic catch); introduces no new unsafe logic.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeIme<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+    kind: jint,
+    text: JString<'caller>,
+    before: jint,
+    after: jint,
+) {
+    let Some(host) = (unsafe { host_from_handle(handle) }) else {
+        return;
+    };
+    let Some(kind) = ImeKindSend::from_i32(kind) else {
+        return;
+    };
+    let text = jstring_to_rust(&mut env, &text);
+    let before = before.max(0) as u32;
+    let after = after.max(0) as u32;
+    let _ = catch_unwind(AssertUnwindSafe(|| host.ime(kind, text, before, after)));
 }
 
 #[unsafe(no_mangle)]

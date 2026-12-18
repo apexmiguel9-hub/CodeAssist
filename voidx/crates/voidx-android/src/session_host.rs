@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use voidx_core::engine::PointerKind;
 use voidx_render::engine_render::RENDER_STACK;
 
-use crate::input::{record_to_egui_events, InputRecord};
+use crate::input::{ime_to_egui_events, record_to_egui_events, ImeKindSend, InputRecord};
 use crate::renderer::{GpuPresenter, OwnedNativeWindow, PresentOutcome};
 use crate::voidx_egui_host::VoidXBackend;
 use crate::voidx_workspace::VoidXWorkspace;
@@ -56,6 +56,10 @@ enum Command {
     /// Phase 4a: one raw Android touch sample. `Send + Copy`; the render thread converts it to
     /// `egui::Event`s (px → points) and feeds `RawInput::events` before `run_ui`.
     Input { record: InputRecord },
+    /// Phase 4c Bug C: one IME record from the Kotlin `InputConnection` (soft keyboard). The
+    /// render thread converts it to `egui::Event::Ime`/`Event::Key` and feeds `RawInput::events`
+    /// like touch events. `Send` (String + primitives + `Copy` enum).
+    Ime { kind: ImeKindSend, text: String, before: u32, after: u32 },
 }
 
 enum SurfaceOp {
@@ -225,6 +229,14 @@ impl SessionHost {
     /// Never blocks: fire-and-forget through the same channel as every other command.
     pub fn input(&self, record: InputRecord) {
         let _ = self.shared.command_tx.send(Command::Input { record });
+        self.request_render();
+    }
+
+    /// Phase 4c Bug C: JNI IME record → command queue. The render thread converts it to
+    /// `egui::Event::Ime`/`Key` and feeds `RawInput::events`, so egui's text edits receive the
+    /// soft keyboard exactly as egui-winit would deliver it. Never blocks (fire-and-forget).
+    pub fn ime(&self, kind: ImeKindSend, text: String, before: u32, after: u32) {
+        let _ = self.shared.command_tx.send(Command::Ime { kind, text, before, after });
         self.request_render();
     }
 
@@ -440,6 +452,11 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
                     // `screen_rect` share one coordinate space. Channel order = event order.
                     pending_egui_events.extend(record_to_egui_events(record, density));
                 }
+                Command::Ime { kind, text, before, after } => {
+                    // Phase 4c Bug C: soft-keyboard events join the same per-frame egui stream,
+                    // in arrival order relative to touch events.
+                    pending_egui_events.extend(ime_to_egui_events(kind, &text, before, after));
+                }
             }
         }
 
@@ -477,8 +494,15 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
             workspace.fig_app.ui(ui);
         });
 
-        // Publish the status snapshot for JNI (Send + Sync).
-        let status = workspace.status_json();
+        // Publish the status snapshot for JNI (Send + Sync). Phase 4c Bug C: `imeRequested`
+        // reports whether egui's focused text edit wants the soft keyboard this frame; the
+        // Kotlin side polls the snapshot and drives Android's InputMethodManager (the render
+        // thread never calls JNI, so there is no upcall and no !Send crossing).
+        let mut status = workspace.status_json();
+        let ime_requested = full_output.platform_output.ime.is_some();
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("imeRequested".into(), json!(ime_requested));
+        }
         if let Ok(mut s) = shared.status.lock() {
             *s = status;
         }

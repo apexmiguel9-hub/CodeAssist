@@ -2,10 +2,17 @@ package dev.ide.android.voidx
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.util.Log
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import kotlin.math.hypot
 
 /**
@@ -36,6 +43,15 @@ class VoidXSurfaceView(
     /** The finger emulating the mouse pointer (first one down, egui-winit parity), if any. */
     private var emulatedPointerId: Int? = null
 
+    /**
+     * Phase 4c Bug C: true while egui's focused text edit wants the soft keyboard (driven by
+     * [VoidXService.pumpIme] on the main thread). While true this view acts as Android's text
+     * editor: focusable, `onCheckIsTextEditor`, and serving a [VoidXInputConnection].
+     */
+    @Volatile
+    var imeEditing: Boolean = false
+        private set
+
     private val density: Float
         get() = resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -53,6 +69,84 @@ class VoidXSurfaceView(
 
     init {
         holder.addCallback(this)
+        // Phase 4c Bug C: the soft keyboard needs a focusable view to attach its InputConnection
+        // to. Focusable does not affect touch delivery (onTouchEvent keeps receiving events).
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    /**
+     * Phase 4c Bug C: turn the soft keyboard on/off following egui's IME request (the egui-winit
+     * equivalent: focus the editor view, `showSoftInput`, and feed keystrokes back through the
+     * `InputConnection`). Main thread only; called by [VoidXService.pumpIme].
+     */
+    fun setImeEditing(active: Boolean) {
+        if (imeEditing == active) return
+        imeEditing = active
+        Log.i("VoidXNative", "imeEditing=$active (egui text edit ${if (active) "wants" else "released"} the keyboard)")
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        if (active) {
+            requestFocus()
+            imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        } else {
+            imm.hideSoftInputFromWindow(windowToken, 0)
+            clearFocus()
+        }
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = imeEditing
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? {
+        if (!imeEditing) return super.onCreateInputConnection(outAttrs)
+        return VoidXInputConnection(this, service)
+    }
+
+    /**
+     * Phase 4c Bug C: forwards the Android composing contract to the render thread, which maps it
+     * to egui events (see `voidx/crates/voidx-android/src/input.rs::ime_to_egui_events`):
+     * setComposingText → Preedit, commitText/finishComposingText → Commit,
+     * deleteSurroundingText (+ IME DEL) → DeleteSurrounding, IME ENTER → Key(Enter).
+     * Hardware-keyboard KeyEvent support remains deferred (Phase 4c scope).
+     */
+    private class VoidXInputConnection(
+        view: View,
+        private val service: VoidXService,
+    ) : BaseInputConnection(view, false) {
+        private var composing: String? = null
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            composing = null
+            service.sendIme(VoidXJni.IME_COMMIT, text?.toString().orEmpty())
+            return true
+        }
+
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            composing = text?.toString()
+            service.sendIme(VoidXJni.IME_PREEDIT, composing.orEmpty())
+            return true
+        }
+
+        override fun finishComposingText(): Boolean {
+            // Android finishes a composition by committing what was being composed.
+            composing?.let { service.sendIme(VoidXJni.IME_COMMIT, it) }
+            composing = null
+            return true
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            service.sendIme(VoidXJni.IME_DELETE, "", beforeLength, afterLength)
+            return true
+        }
+
+        override fun sendKeyEvent(event: android.view.KeyEvent?): Boolean {
+            // Only the soft keyboard's DEL/ENTER contract; see class doc.
+            when (event?.keyCode) {
+                KeyEvent.KEYCODE_DEL -> service.sendIme(VoidXJni.IME_DELETE, "", 1, 0)
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> service.sendIme(VoidXJni.IME_ENTER)
+                else -> return false
+            }
+            return true
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {

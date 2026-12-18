@@ -24,6 +24,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import dev.ide.ui.ext.ViewModeContext
+import kotlinx.coroutines.delay
+
+/** Phase 4c Bug C: status-snapshot polling cadence for the soft-keyboard pump (ms). */
+private const val IME_POLL_MS = 150L
 
 /**
  * Compose shell for VoidX mode inside CodeAssist's editor (Phase 4b).
@@ -58,6 +62,18 @@ fun VoidXMode(context: ViewModeContext) {
     LaunchedEffect(ready, context.filePath) {
         if (ready) {
             VoidXService.activateFile(context.filePath, context.text)
+        }
+    }
+
+    // Phase 4c Bug C: while the visual editor is on screen, poll the status snapshot so the soft
+    // keyboard follows egui's IME request. Model 2 holds: the render thread never calls JNI —
+    // egui publishes `imeRequested` in the snapshot and this loop turns it into focus +
+    // show/hide on the main thread. 150 ms keeps the keyboard in step with negligible overhead.
+    LaunchedEffect(ready) {
+        if (!ready) return@LaunchedEffect
+        while (true) {
+            VoidXService.pumpIme()
+            delay(IME_POLL_MS)
         }
     }
 
@@ -101,8 +117,10 @@ private fun CanvasZone(
     } else {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { ctx -> VoidXSurfaceView(ctx, VoidXService) },
-            onRelease = { view -> view.detach() },
+            factory = { ctx -> VoidXSurfaceView(ctx, VoidXService).also { VoidXService.attachView(it) } },
+            // releaseView hides the keyboard, forgets the view (Bug A ownership guard) and
+            // detaches the surface — in that order, on mode exit or view disposal.
+            onRelease = { view -> VoidXService.releaseView(view) },
         )
     }
 }

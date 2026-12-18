@@ -36,6 +36,17 @@ object VoidXJni {
     const val INPUT_PHASE_END = 2
     const val INPUT_PHASE_CANCEL = 3
 
+    /**
+     * Phase 4c Bug C: IME event kinds sent through [nativeIme], mirroring the Rust `ImeKindSend`
+     * enum in `voidx/crates/voidx-android/src/input.rs`. The Android soft keyboard
+     * (`InputConnection`) produces these; the render thread converts them to egui IME/Key events
+     * (`Event::Ime(Preedit/Commit/DeleteSurrounding)` and `Event::Key(Enter)`).
+     */
+    const val IME_PREEDIT = 0
+    const val IME_COMMIT = 1
+    const val IME_DELETE = 2
+    const val IME_ENTER = 3
+
     sealed interface LoadStatus {
         data object NotLoaded : LoadStatus
         data object Loaded : LoadStatus
@@ -134,6 +145,20 @@ object VoidXJni {
         y: Float,
         pressure: Float,
         emulate: Boolean,
+    )
+
+    /**
+     * Phase 4c Bug C: one IME record from the SurfaceView's `InputConnection`. [kind] is one of
+     * the `IME_*` constants; [text] the committed/preedited string; [before]/[after] the character
+     * counts for `IME_DELETE`. Fire-and-forget through the native command queue.
+     */
+    @JvmStatic
+    external fun nativeIme(
+        handle: Long,
+        kind: Int,
+        text: String,
+        before: Int,
+        after: Int,
     )
 
     @JvmStatic
