@@ -179,9 +179,9 @@ impl SessionHost {
                 "attach ACK timed out after {} ms (render thread busy or recovering); retry on next surfaceChanged",
                 SURFACE_ACK_TIMEOUT.as_millis()
             )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                "render thread ack channel closed (thread dead or panicked)".to_string()
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(
+                "render thread ack channel closed (thread dead or panicked)".to_string(),
+            ),
         };
         log::info!(
             "voidx: attach op {} in {} ms",
@@ -348,7 +348,7 @@ fn attach_telemetry(val: &mut Value, tel: &RenderTelemetry) {
 }
 
 /// Incremento B: extract a readable payload from a caught panic (last-resort barrier logs).
-fn log_panic_payload(context: &str, payload: &(Box<dyn Any + Send>)) {
+fn log_panic_payload(context: &str, payload: &Box<dyn Any + Send>) {
     let msg = payload
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -427,7 +427,8 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
                     // explicit break this loop would never exit while recovery is pending.
                     let slice = presenter.recovery_wait_slice();
                     ctrl = match shared.wake.wait_timeout(ctrl, slice) {
-                        Ok(c) => c,
+                        // wait_timeout returns (MutexGuard, WaitTimeoutResult).
+                        Ok((c, _result)) => c,
                         Err(poisoned) => poisoned.into_inner(),
                     };
                     if presenter.recovery_retry_due() {
