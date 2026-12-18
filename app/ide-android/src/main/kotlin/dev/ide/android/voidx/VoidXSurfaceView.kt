@@ -59,14 +59,14 @@ class VoidXSurfaceView(
         val w = width
         val h = height
         if (w > 0 && h > 0 && !surfaceAttached) {
-            surfaceAttached = service.attachSurface(holder.surface, w, h, density)
+            surfaceAttached = service.attachSurface(this, holder.surface, w, h, density)
         }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         if (!surfaceAttached) {
-            surfaceAttached = service.attachSurface(holder.surface, width, height, density)
+            surfaceAttached = service.attachSurface(this, holder.surface, width, height, density)
         } else {
             service.resizeSurface(width, height, density)
         }
@@ -79,7 +79,7 @@ class VoidXSurfaceView(
     fun detach() {
         if (surfaceAttached) {
             surfaceAttached = false
-            service.detachSurface()
+            service.detachSurface(this)
         }
     }
 

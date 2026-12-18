@@ -62,6 +62,18 @@ object VoidXService {
     @Volatile
     private var sessionHandle: Long = 0L
 
+    /**
+     * The `VoidXSurfaceView` that currently owns the native surface (Phase 4c, Bug A).
+     *
+     * Compose disposes the previous view asynchronously when the editor switches modes: the new
+     * view's `surfaceCreated` → attach can run BEFORE the old view's `surfaceDestroyed` /
+     * `onRelease` → detach. Without ownership, that late detach killed the NEW view's surface —
+     * the visual editor then rendered nothing (bare background) until an app minimize/restore
+     * forced a full surface cycle. A detach from a non-owner is a no-op.
+     */
+    @Volatile
+    private var surfaceOwner: Any? = null
+
     /** Active touch input route (Phase 4a). Default: the original egui route. */
     @Volatile
     var inputRoute: InputRoute = InputRoute.EguiRaw
@@ -104,10 +116,13 @@ object VoidXService {
         execute("voidx.setActiveFile", params)
     }
 
-    fun attachSurface(surface: Surface, width: Int, height: Int, density: Float): Boolean {
+    fun attachSurface(owner: Any, surface: Surface, width: Int, height: Int, density: Float): Boolean {
         val handle = sessionHandle
         if (handle == 0L || width <= 0 || height <= 0) return false
         val ok = VoidXJni.nativeAttachSurface(handle, surface, width, height, density)
+        if (ok) {
+            surfaceOwner = owner
+        }
         refreshStatus()
         return ok
     }
@@ -119,7 +134,14 @@ object VoidXService {
         refreshStatus()
     }
 
-    fun detachSurface() {
+    /**
+     * Detaches the native surface — but ONLY if [owner] is the view that currently owns it.
+     * A late detach from a superseded SurfaceView (mode switch race, Bug A) is ignored so it
+     * cannot destroy the surface a newer view already attached.
+     */
+    fun detachSurface(owner: Any) {
+        if (surfaceOwner !== owner) return
+        surfaceOwner = null
         val handle = sessionHandle
         if (handle == 0L) return
         VoidXJni.nativeDetachSurface(handle)
