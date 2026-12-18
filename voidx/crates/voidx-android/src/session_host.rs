@@ -427,9 +427,10 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
                     // explicit break this loop would never exit while recovery is pending.
                     let slice = presenter.recovery_wait_slice();
                     ctrl = match shared.wake.wait_timeout(ctrl, slice) {
-                        // wait_timeout returns (MutexGuard, WaitTimeoutResult).
+                        // wait_timeout returns (MutexGuard, WaitTimeoutResult); the poisoned
+                        // guard wraps the same tuple.
                         Ok((c, _result)) => c,
-                        Err(poisoned) => poisoned.into_inner(),
+                        Err(poisoned) => poisoned.into_inner().0,
                     };
                     if presenter.recovery_retry_due() {
                         break;
