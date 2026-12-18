@@ -157,11 +157,44 @@ object VoidXService {
         status = status.copy(hasSurface = false)
     }
 
+    /**
+     * Native-level pause (JNI + status mirror). Phase 4d Incremento A: callers use
+     * [setLifecyclePaused]/[setHostCovered]; this stays the single choke point that reaches the
+     * render thread.
+     */
     fun setPaused(paused: Boolean) {
         val handle = sessionHandle
         if (handle == 0L) return
         VoidXJni.nativeSetPaused(handle, paused)
         status = status.copy(paused = paused)
+    }
+
+    /** Phase 4d Incremento A: activity-lifecycle pause source. */
+    fun setLifecyclePaused(paused: Boolean) {
+        lifecyclePaused = paused
+        applyPauseState()
+    }
+
+    /**
+     * Phase 4d Incremento A: persistent-host coverage source. While covered (another editor mode
+     * is on screen), the render thread stays paused: the SurfaceView's surface PERSISTS (never
+     * detached across mode switches — the blue-screen fix), but no frames are produced, the soft
+     * keyboard belongs to the covering mode, and the pumps idle. Uncovering resumes everything.
+     */
+    fun setHostCovered(covered: Boolean) {
+        if (hostCovered == covered) return
+        hostCovered = covered
+        Log.i("VoidXNative", "voidx: host covered=$covered -> ${if (covered) "pausing render" else "resuming render"}")
+        applyPauseState()
+    }
+
+    /** The render thread is paused when EITHER source holds. */
+    private fun applyPauseState() {
+        setPaused(lifecyclePaused || hostCovered)
+        if (hostCovered) {
+            // A covered host must not own the keyboard.
+            surfaceView?.setImeEditing(false)
+        }
     }
 
     fun sendPointer(
@@ -231,6 +264,19 @@ object VoidXService {
     @Volatile
     private var surfaceView: VoidXSurfaceView? = null
 
+    // ---- Phase 4d Incremento A: the two pause sources of the render thread ----
+    /** Activity lifecycle paused (VoidXMode's ON_PAUSE/ON_RESUME observer). */
+    @Volatile
+    private var lifecyclePaused = false
+
+    /**
+     * The VoidX pane is composed but COVERED by another editor mode's surface (persistent host).
+     * The surface itself stays alive — that is the point of the host — but the render thread is
+     * paused so the covered pane consumes no GPU/CPU work and owns no keyboard.
+     */
+    @Volatile
+    private var hostCovered = false
+
     fun attachView(view: VoidXSurfaceView) {
         surfaceView = view
     }
@@ -251,6 +297,9 @@ object VoidXService {
      * published yet when the touch ended.
      */
     fun pumpIme() {
+        // Phase 4d Incremento A: while the host is covered, the keyboard belongs to the active
+        // editor mode — never show the VoidX one.
+        if (hostCovered) return
         refreshStatus()
         val view = surfaceView ?: return
         val want = status.imeRequested
@@ -278,6 +327,10 @@ object VoidXService {
             recoveryBackoffMs = 1_000L
             return
         }
+        // Phase 4d Incremento A: defer healing while covered — recoverHostSurface runs a bounded
+        // synchronous attach on the main thread, and the user is working in the covering mode.
+        // The failure heals on uncover (the pump resumes with this increment).
+        if (hostCovered) return
         val view = surfaceView ?: return
         // The host still holds a surface: its in-place recovery (try_recover) is running.
         if (status.hasSurface) return

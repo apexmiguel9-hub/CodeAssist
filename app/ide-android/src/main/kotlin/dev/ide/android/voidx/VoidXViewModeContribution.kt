@@ -21,6 +21,13 @@ object VoidXUiPlugin : UiPlugin {
                 order = 100,
                 appliesTo = { true },
                 isDefault = { false },
+                // Phase 4d Incremento A: the VoidX pane owns a SurfaceView with a real Vulkan
+                // surface. Keeping it in the persistent host layer (never disposed on Code <->
+                // Visual switches) is what eliminates the blue-screen bug: on-device, a
+                // SurfaceView re-added after its surface was destroyed never receives a new one.
+                // While covered by another mode, VoidXMode pauses the render thread through
+                // ViewModeContext.hostCovered — the invisible host consumes no GPU/CPU work.
+                persistentHost = true,
                 content = { context -> VoidXMode(context) },
             ),
         )

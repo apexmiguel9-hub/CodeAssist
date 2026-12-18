@@ -358,6 +358,15 @@ interface ViewModeContext {
     val caretOffset: Int get() = 0
 
     /**
+     * Phase 4d Incremento A: true while this pane is composed but COVERED by another editor mode's
+     * surface — i.e. the pane lives in the persistent host layer ([EditorViewModeContribution.
+     * persistentHost]) and the user is currently in a different mode. A hosted pane should pause
+     * its work while covered (no visible rendering, no keyboard) and resume when uncovered.
+     * Default false: a normally-composed pane is active.
+     */
+    val hostCovered: Boolean get() = false
+
+    /**
      * Replace `[start, end)` in the shared buffer with [newText].
      *
      * A view mode is a view OF the tab's buffer, not a copy of it: the code editor, the block editor and this
@@ -398,6 +407,23 @@ class EditorViewModeContribution(
      * its own engine facet: the tab's buffer is a text decode of the bytes, and for a binary it is garbage.
      */
     val isDefault: (filePath: String) -> Boolean = { false },
+
+    /**
+     * Phase 4d Incremento A: keep this mode's content in a PERSISTENT HOST layer that survives
+     * editor-mode switches, instead of disposing and recreating it every time.
+     *
+     * Why: a mode whose content owns a `SurfaceView` (VoidX) must not have that surface destroyed
+     * and recreated on every Code <-> Visual switch — on some devices/framework versions a
+     * SurfaceView re-added to a window after its surface was destroyed never receives a new one
+     * (the blue-screen bug reproduced on-device: the view exists, visible and laid out, but no
+     * `surfaceCreated` ever fires). The host layer stays composed while the tab is open; other
+     * modes compose on top and cover it opaquely, and coverage is reported through
+     * [ViewModeContext.hostCovered] so the hosted pane can pause safely (no invisible GPU work).
+     *
+     * Only modes that need surface continuity should opt in; the default keeps the plain
+     * dispose-on-switch behaviour for every other contribution.
+     */
+    val persistentHost: Boolean = false,
     val content: @Composable (ViewModeContext) -> Unit,
 )
 

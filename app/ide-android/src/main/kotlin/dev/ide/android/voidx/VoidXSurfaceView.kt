@@ -55,6 +55,13 @@ class VoidXSurfaceView(
     private val density: Float
         get() = resources.displayMetrics.density.coerceAtLeast(1f)
 
+    /**
+     * Phase 4d Incremento A instrumentation: stable per-instance tag for the lifecycle logs, so
+     * logcat shows exactly which view instance went through attach/detach/surface callbacks and
+     * whether a surface ever arrived for it (the blue-screen bug's distinguishing signatures).
+     */
+    private val viewTag: String = "SV" + Integer.toHexString(System.identityHashCode(this))
+
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
@@ -149,29 +156,47 @@ class VoidXSurfaceView(
         }
     }
 
+    // ---- Phase 4d Incremento A: lifecycle instrumentation (event-level, never per-frame) ----
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        Log.i("VoidXNative", "[$viewTag] onAttachedToWindow")
+    }
+
+    override fun onDetachedFromWindow() {
+        Log.i("VoidXNative", "[$viewTag] onDetachedFromWindow")
+        super.onDetachedFromWindow()
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         val w = width
         val h = height
+        Log.i("VoidXNative", "[$viewTag] surfaceCreated ${w}x$h")
         if (w > 0 && h > 0 && !surfaceAttached) {
             surfaceAttached = service.attachSurface(this, holder.surface, w, h, density)
+            Log.i("VoidXNative", "[$viewTag] initial attach ${if (surfaceAttached) "ok" else "FAILED"}")
         }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
+        Log.i("VoidXNative", "[$viewTag] surfaceChanged ${width}x${height}")
         if (!surfaceAttached) {
             surfaceAttached = service.attachSurface(this, holder.surface, width, height, density)
+            Log.i("VoidXNative", "[$viewTag] late attach ${if (surfaceAttached) "ok" else "FAILED"}")
         } else {
             service.resizeSurface(width, height, density)
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        Log.i("VoidXNative", "[$viewTag] surfaceDestroyed")
         detach()
     }
 
     fun detach() {
         if (surfaceAttached) {
+            Log.i("VoidXNative", "[$viewTag] detach() -> nativeDetachSurface")
             surfaceAttached = false
             service.detachSurface(this)
         }

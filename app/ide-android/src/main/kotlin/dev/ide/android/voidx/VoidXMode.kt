@@ -1,5 +1,6 @@
 package dev.ide.android.voidx
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,16 +85,32 @@ fun VoidXMode(context: ViewModeContext) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> VoidXService.setPaused(true)
-                Lifecycle.Event.ON_RESUME -> VoidXService.setPaused(false)
+                // Phase 4d Incremento A: the activity lifecycle is now ONE of two pause sources;
+                // the persistent-host coverage is the other (see setHostCovered below). The
+                // service pauses the render thread when either holds.
+                Lifecycle.Event.ON_PAUSE -> VoidXService.setLifecyclePaused(true)
+                Lifecycle.Event.ON_RESUME -> VoidXService.setLifecyclePaused(false)
                 else -> Unit
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose {
             lifecycleOwner?.lifecycle?.removeObserver(observer)
-            VoidXService.setPaused(false)
+            VoidXService.setLifecyclePaused(false)
+            VoidXService.setHostCovered(false)
         }
+    }
+
+    // Phase 4d Incremento A (persistent host): while the editor shows another mode, this pane
+    // stays COMPOSED but covered by that mode's opaque surface. Report the coverage so the
+    // service pauses the render thread (no invisible GPU work, keyboard released, pumps idle);
+    // uncovering resumes it. The SurfaceView is never detached across mode switches — its
+    // surface survives, which is what eliminates the blue-screen bug.
+    DisposableEffect(context.hostCovered) {
+        VoidXService.setHostCovered(context.hostCovered)
+    }
+    LaunchedEffect(context.hostCovered, context.filePath) {
+        Log.i("VoidXNative", "voidx host: covered=${context.hostCovered} file=${context.filePath}")
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF141720))) {

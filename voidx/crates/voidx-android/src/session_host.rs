@@ -238,7 +238,9 @@ impl SessionHost {
     }
 
     pub fn set_paused(&self, paused: bool) {
+        let mut changed = false;
         if let Ok(mut ctrl) = self.shared.control.lock() {
+            changed = ctrl.paused != paused;
             ctrl.paused = paused;
             if !paused {
                 ctrl.dirty = true;
@@ -247,6 +249,14 @@ impl SessionHost {
         }
         if let Ok(mut tel) = self.shared.telemetry.lock() {
             tel.paused = paused;
+        }
+        // Phase 4d Incremento A instrumentation: transition-only log (lifecycle + host coverage
+        // both funnel here); distinguishes "renderer paused by design" from "renderer stuck".
+        if changed {
+            log::info!(
+                "voidx: render loop {}",
+                if paused { "PAUSED" } else { "RESUMED" }
+            );
         }
     }
 
@@ -498,6 +508,11 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
                                 log::error!("voidx attach_surface error: {e}");
                                 if let Ok(mut tel) = shared.telemetry.lock() {
                                     tel.last_error = Some(e.clone());
+                                    // Phase 4d Incremento A: with the persistent host, the FIRST
+                                    // attach can happen while the pane is covered (code mode) — a
+                                    // failure there must arm the Kotlin pump's healing path
+                                    // (surfaceError), deferred until the pane is uncovered.
+                                    tel.surface_error = true;
                                 }
                             }
                         }

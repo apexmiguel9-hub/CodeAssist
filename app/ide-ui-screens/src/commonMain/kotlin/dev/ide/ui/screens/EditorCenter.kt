@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.DisposableEffect
@@ -610,37 +611,62 @@ internal fun EditorCenter(
                                 )
                             }
                         }
-                        when (active.viewMode) {
-                            // Guard: only render blocks while the `blocks` plugin is enabled; otherwise fall through to
-                            // the code surface (the toggle omits Blocks when disabled, so this is defence-in-depth).
-                            EditorViewMode.Blocks -> if (state.blocksEnabled && state.blocksFit(active.session.doc.chars.length)) BlockEditor(
-                                path = active.path,
-                                session = active.session,
-                                backend = state.backend,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                previewHost = state.composePreviewHost,
-                            ) else codeSurface(Modifier.weight(1f).fillMaxWidth())
+                        // Phase 4d Incremento A (blue-screen bug): the mode cell. A contributed mode flagged
+                        // `persistentHost` (VoidX) lives in a BOTTOM layer of this cell that is composed once and
+                        // NEVER disposed on editor-mode switches: its SurfaceView keeps one real surface across
+                        // Code <-> Visual, because a SurfaceView re-added to a window after its surface was
+                        // destroyed may never receive a new one on-device. Other modes compose on top of the cell
+                        // and cover the host opaquely; coverage is reported through
+                        // ViewModeContext.hostCovered so the hosted pane pauses safely (no invisible GPU work,
+                        // no keyboard). Geometry is unchanged: the cell takes the same weight(1f) the branches
+                        // used to take individually, and every branch fills the cell exactly as before.
+                        val persistentHost = ViewModeRegistry.forFile(active.path).firstOrNull { it.persistentHost }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if (persistentHost != null) {
+                                Box(Modifier.matchParentSize()) {
+                                    persistentHost.content(
+                                        rememberViewModeContext(
+                                            state,
+                                            active,
+                                            covered = active.viewMode.id != persistentHost.id,
+                                        )
+                                    )
+                                }
+                            }
+                            when (active.viewMode) {
+                                // Guard: only render blocks while the `blocks` plugin is enabled; otherwise fall through to
+                                // the code surface (the toggle omits Blocks when disabled, so this is defence-in-depth).
+                                EditorViewMode.Blocks -> if (state.blocksEnabled && state.blocksFit(active.session.doc.chars.length)) BlockEditor(
+                                    path = active.path,
+                                    session = active.session,
+                                    backend = state.backend,
+                                    modifier = Modifier.fillMaxSize(),
+                                    previewHost = state.composePreviewHost,
+                                ) else codeSurface(Modifier.fillMaxSize())
 
-                            EditorViewMode.Preview -> previewSurface(Modifier.weight(1f).fillMaxWidth(), false)
-                            // Edit + watch at once: stacked on a phone (the only way both fit), side-by-side when wide.
-                            EditorViewMode.Split -> SplitEditorPreview(
-                                stacked = compact,
-                                editor = codeSurface,
-                                preview = { previewSurface(it, true) },
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                            )
+                                EditorViewMode.Preview -> previewSurface(Modifier.fillMaxSize(), false)
+                                // Edit + watch at once: stacked on a phone (the only way both fit), side-by-side when wide.
+                                EditorViewMode.Split -> SplitEditorPreview(
+                                    stacked = compact,
+                                    editor = codeSurface,
+                                    preview = { previewSurface(it, true) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
 
-                            // A mode a plugin contributed for this file. Resolved by id, so a tab restored into a
-                            // mode whose plugin is no longer installed falls through to the code editor below rather
-                            // than showing an empty pane.
-                            else -> {
-                                val contributed = ViewModeRegistry.find(active.viewMode.id)
-                                    ?.takeIf { runCatching { it.appliesTo(active.path) }.getOrDefault(false) }
-                                if (contributed == null) {
-                                    codeSurface(Modifier.weight(1f).fillMaxWidth())
-                                } else {
-                                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                                        contributed.content(rememberViewModeContext(state, active))
+                                // A mode a plugin contributed for this file. Resolved by id, so a tab restored into a
+                                // mode whose plugin is no longer installed falls through to the code editor below rather
+                                // than showing an empty pane.
+                                else -> {
+                                    val contributed = ViewModeRegistry.find(active.viewMode.id)
+                                        ?.takeIf { runCatching { it.appliesTo(active.path) }.getOrDefault(false) }
+                                    when {
+                                        contributed == null -> codeSurface(Modifier.fillMaxSize())
+                                        // The active mode IS the persistent host: its content is the bottom
+                                        // layer already composed above — nothing goes on top of it.
+                                        contributed.persistentHost -> Unit
+                                        else -> Box(Modifier.matchParentSize()) {
+                                            contributed.content(rememberViewModeContext(state, active))
+                                        }
                                     }
                                 }
                             }
@@ -706,15 +732,23 @@ private fun ZenExitButton(onExit: () -> Unit) {
  * since the text changes on every keystroke.
  */
 @Composable
-private fun rememberViewModeContext(state: IdeUiState, active: OpenFile): ViewModeContext {
+private fun rememberViewModeContext(
+    state: IdeUiState,
+    active: OpenFile,
+    covered: Boolean = false,
+): ViewModeContext {
     val text = active.text
     val caret = active.session.selection.min
-    return remember(active.path, text, caret, state.backend) {
+    return remember(active.path, text, caret, state.backend, covered) {
         object : ViewModeContext {
             override val backend = state.backend
             override val filePath = active.path
             override val text = text
             override val caretOffset = caret
+
+            // Phase 4d Incremento A: a persistent-host pane reports whether it is currently covered
+            // by another mode's surface so it can pause (see ViewModeContext.hostCovered).
+            override val hostCovered = covered
 
             override fun replaceText(start: Int, end: Int, newText: String) {
                 val length = active.session.doc.length
