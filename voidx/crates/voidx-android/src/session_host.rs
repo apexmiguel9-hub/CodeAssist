@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use voidx_core::engine::PointerKind;
 use voidx_render::engine_render::RENDER_STACK;
 
+use crate::input::{record_to_egui_events, InputRecord};
 use crate::renderer::{GpuPresenter, OwnedNativeWindow, PresentOutcome};
 use crate::voidx_egui_host::VoidXBackend;
 use crate::voidx_workspace::VoidXWorkspace;
@@ -52,6 +53,9 @@ impl PointerAction {
 enum Command {
     Execute { command: String, params_json: String },
     Pointer { action: PointerAction, x_px: f32, y_px: f32, dx_px: f32, dy_px: f32, scale_factor: f32 },
+    /// Phase 4a: one raw Android touch sample. `Send + Copy`; the render thread converts it to
+    /// `egui::Event`s (px → points) and feeds `RawInput::events` before `run_ui`.
+    Input { record: InputRecord },
 }
 
 enum SurfaceOp {
@@ -215,6 +219,15 @@ impl SessionHost {
         self.request_render();
     }
 
+    /// Phase 4a: JNI touch record → command queue. The render thread converts it to `egui::Event`s
+    /// with the current density and feeds `RawInput::events`, so the original VoidXStudio input
+    /// code (widgets + canvas gestures) receives touches exactly as egui-winit would deliver them.
+    /// Never blocks: fire-and-forget through the same channel as every other command.
+    pub fn input(&self, record: InputRecord) {
+        let _ = self.shared.command_tx.send(Command::Input { record });
+        self.request_render();
+    }
+
     /// JNI execute. `voidx.status` reads the render-thread snapshot synchronously (fast, no session
     /// access from this thread); other commands are queued (fire-and-forget) and applied on the
     /// render thread. Returns the JSON string Kotlin expects.
@@ -296,6 +309,11 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
 
     let mut egui_renderer_ready = false;
 
+    // Phase 4a: egui events accumulated from `Command::Input` this frame (converted px → points
+    // with the density in effect when the command was drained). Assigned to `RawInput::events`
+    // before `run_ui`; cleared on resize/detach, where the pixel coordinates would be stale.
+    let mut pending_egui_events: Vec<egui::Event> = Vec::new();
+
     loop {
         let (ops, should_render, density) = {
             let mut ctrl = match shared.control.lock() {
@@ -361,9 +379,12 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
                     presenter.resize(width, height);
                     let d = f64::from(density);
                     workspace.set_viewport_logical(f64::from(width) / d, f64::from(height) / d);
+                    // Stale pixel coordinates: drop any queued touch events.
+                    pending_egui_events.clear();
                     let _ = ack.send(());
                 }
                 SurfaceOp::Detach { ack } => {
+                    pending_egui_events.clear();
                     presenter.detach_surface();
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.has_surface = false;
@@ -414,6 +435,11 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
                         log::warn!("voidx pointer({action:?}) failed: {err}");
                     }
                 }
+                Command::Input { record } => {
+                    // Same density snapshot the pointer path uses, so touch points and
+                    // `screen_rect` share one coordinate space. Channel order = event order.
+                    pending_egui_events.extend(record_to_egui_events(record, density));
+                }
             }
         }
 
@@ -440,6 +466,9 @@ fn render_loop(shared: Arc<SharedState>, mut command_rx: mpsc::Receiver<Command>
             .entry(egui::ViewportId::ROOT)
             .or_default()
             .native_pixels_per_point = Some(ppp);
+        // Phase 4a: this frame's Android touches, converted to egui events. Empty when no touch
+        // arrived; egui widgets and canvas gestures consume them exactly as in the original app.
+        raw_input.events = std::mem::take(&mut pending_egui_events);
 
         // Run the egui frame. FigApp uses its own self.session internally (Strategy A: FigApp owns
         // Session). The closure captures only `workspace.fig_app` (disjoint field borrow).

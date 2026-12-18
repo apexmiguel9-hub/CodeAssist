@@ -34,6 +34,23 @@ data class VoidXSessionStatus(
 )
 
 /**
+ * Phase 4a transition switch for the touch input route.
+ *
+ * [EguiRaw] (default): raw MotionEvent samples go through [VoidXService.sendInput] to the render
+ * thread, which feeds them to egui — the original VoidXStudio route (widgets + canvas gestures,
+ * including two-finger pan/zoom, double tap, long-press and pen pressure).
+ *
+ * [LegacySemantic]: the pre-4a route (Kotlin gesture arbitration → `sendPointer` → engine). Kept
+ * intact as a one-line rollback in case device validation finds a regression; the two routes are
+ * mutually exclusive at runtime, so a gesture can never reach the engine twice. Once device
+ * evidence proves parity, a later authorized increment removes the legacy route entirely.
+ */
+enum class InputRoute {
+    EguiRaw,
+    LegacySemantic,
+}
+
+/**
  * Process-scoped service owning the persistent Rust `SessionHost`.
  *
  * Survives Compose recompositions and editor view-mode transitions (`Code -> VoidX -> Preview ->
@@ -44,6 +61,10 @@ object VoidXService {
 
     @Volatile
     private var sessionHandle: Long = 0L
+
+    /** Active touch input route (Phase 4a). Default: the original egui route. */
+    @Volatile
+    var inputRoute: InputRoute = InputRoute.EguiRaw
 
     var status by mutableStateOf(VoidXSessionStatus())
         private set
@@ -127,6 +148,27 @@ object VoidXService {
             action == VoidXJni.POINTER_DOUBLE_TAP ||
             action == VoidXJni.POINTER_PAN_ZOOM
         ) {
+            refreshStatus()
+        }
+    }
+
+    /**
+     * Phase 4a: forward one raw touch sample to the render thread (converted to egui events
+     * there). Mirrors [sendPointer]'s status refresh: after a finger lifts or is cancelled, the
+     * Compose HUD/top bar re-sync with the session snapshot on the next read.
+     */
+    fun sendInput(
+        phase: Int,
+        pointerId: Int,
+        x: Float,
+        y: Float,
+        pressure: Float,
+        emulate: Boolean,
+    ) {
+        val handle = sessionHandle
+        if (handle == 0L) return
+        VoidXJni.nativeInput(handle, phase, pointerId, x, y, pressure, emulate)
+        if (phase == VoidXJni.INPUT_PHASE_END || phase == VoidXJni.INPUT_PHASE_CANCEL) {
             refreshStatus()
         }
     }

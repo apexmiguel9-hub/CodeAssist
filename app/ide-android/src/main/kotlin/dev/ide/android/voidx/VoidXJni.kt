@@ -24,6 +24,18 @@ object VoidXJni {
     const val POINTER_DOUBLE_TAP = 4
     const val POINTER_PAN_ZOOM = 5
 
+    /**
+     * Phase 4a: touch phases sent through [nativeInput], which mirrors the Rust `TouchPhaseSend`
+     * enum in `voidx/crates/voidx-android/src/input.rs`. The render thread converts these raw
+     * samples into the egui event stream egui-winit would have produced (Event::Touch for every
+     * finger + mouse-pointer emulation for the first one), so the original VoidXStudio widgets
+     * and canvas gestures receive touches untouched.
+     */
+    const val INPUT_PHASE_START = 0
+    const val INPUT_PHASE_MOVE = 1
+    const val INPUT_PHASE_END = 2
+    const val INPUT_PHASE_CANCEL = 3
+
     sealed interface LoadStatus {
         data object NotLoaded : LoadStatus
         data object Loaded : LoadStatus
@@ -105,6 +117,23 @@ object VoidXJni {
         dx: Float,
         dy: Float,
         scaleFactor: Float,
+    )
+
+    /**
+     * Phase 4a: one raw touch sample. Coordinates are SurfaceView pixels (the render thread
+     * converts to egui points with the real surface density); [pressure] is `MotionEvent`
+     * normalized pressure; [emulate] marks the finger that emulates the mouse pointer (the first
+     * one down, egui-winit parity). Fire-and-forget through the native command queue.
+     */
+    @JvmStatic
+    external fun nativeInput(
+        handle: Long,
+        phase: Int,
+        pointerId: Int,
+        x: Float,
+        y: Float,
+        pressure: Float,
+        emulate: Boolean,
     )
 
     @JvmStatic

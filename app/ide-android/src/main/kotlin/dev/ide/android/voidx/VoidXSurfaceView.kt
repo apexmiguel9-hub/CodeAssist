@@ -29,6 +29,13 @@ class VoidXSurfaceView(
     private var prevFocalY = 0f
     private var prevSpan = 0f
 
+    // Phase 4a raw-route state (only used while `InputRoute.EguiRaw` is active).
+    /** pointerId → last (x, y) sent as INPUT_PHASE_MOVE, to dedup stationary fingers. */
+    private val lastSentPositions = HashMap<Int, Pair<Float, Float>>()
+
+    /** The finger emulating the mouse pointer (first one down, egui-winit parity), if any. */
+    private var emulatedPointerId: Int? = null
+
     private val density: Float
         get() = resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -78,6 +85,85 @@ class VoidXSurfaceView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (VoidXService.inputRoute == InputRoute.EguiRaw) {
+            handleRawEguiEvent(event)
+            return true
+        }
+        handleLegacySemanticEvent(event)
+        return true
+    }
+
+    /**
+     * Phase 4a: raw touch → JNI → egui events on the render thread — the original VoidXStudio
+     * route. Replicates egui-winit's touch model (see `voidx/crates/voidx-android/src/input.rs`):
+     * every finger emits a touch record, and the first finger down also emulates the mouse
+     * pointer (press / move / release + gone) so egui widgets (toolbar, tabs, panels) and canvas
+     * gestures (two-finger pan/zoom, double tap, long-press, pen pressure) behave exactly as in
+     * the standalone app.
+     *
+     * The legacy semantic arbitration below stays untouched as a rollback (`InputRoute`); exactly
+     * one route is active at a time, so a gesture can never reach the engine twice.
+     */
+    private fun handleRawEguiEvent(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                lastSentPositions.clear()
+                val id = event.getPointerId(event.actionIndex)
+                emulatedPointerId = id
+                sendRaw(event, event.actionIndex, id, VoidXJni.INPUT_PHASE_START, emulate = true)
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val id = event.getPointerId(event.actionIndex)
+                // egui-winit parity: only the first finger down emulates the pointer; later
+                // fingers stay free for two-finger gestures (`gestos_tactiles` / MultiTouchInfo).
+                if (emulatedPointerId == null) emulatedPointerId = id
+                sendRaw(event, event.actionIndex, id, VoidXJni.INPUT_PHASE_START, emulate = emulatedPointerId == id)
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    val x = event.getX(i)
+                    val y = event.getY(i)
+                    // Dedup: a finger that did not move emits nothing (winit parity, and the
+                    // long-press/double-tap detectors count touch events per frame).
+                    val last = lastSentPositions[id]
+                    if (last == null || last.first != x || last.second != y) {
+                        lastSentPositions[id] = x to y
+                        sendRaw(event, i, id, VoidXJni.INPUT_PHASE_MOVE, emulate = id == emulatedPointerId)
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                val id = event.getPointerId(event.actionIndex)
+                val emulate = id == emulatedPointerId
+                if (emulate) emulatedPointerId = null
+                lastSentPositions.remove(id)
+                sendRaw(event, event.actionIndex, id, VoidXJni.INPUT_PHASE_END, emulate)
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                // Every finger is cancelled; the emulated one sends PointerGone without a button
+                // release (egui-winit parity — see input.rs).
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    sendRaw(event, i, id, VoidXJni.INPUT_PHASE_CANCEL, emulate = id == emulatedPointerId)
+                }
+                lastSentPositions.clear()
+                emulatedPointerId = null
+            }
+        }
+    }
+
+    private fun sendRaw(event: MotionEvent, index: Int, id: Int, phase: Int, emulate: Boolean) {
+        service.sendInput(phase, id, event.getX(index), event.getY(index), event.getPressure(index), emulate)
+    }
+
+    /** Pre-4a semantic route (rollback via [InputRoute.LegacySemantic]): unchanged behavior. */
+    private fun handleLegacySemanticEvent(event: MotionEvent) {
         gestureDetector.onTouchEvent(event)
 
         when (event.actionMasked) {
@@ -159,7 +245,6 @@ class VoidXSurfaceView(
                 activePointerId = MotionEvent.INVALID_POINTER_ID
             }
         }
-        return true
     }
 
     private fun captureMultiTouch(event: MotionEvent) {

@@ -10,6 +10,7 @@ use jni::EnvUnowned;
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 
+use crate::input::{InputRecord, TouchPhaseSend};
 use crate::renderer::OwnedNativeWindow;
 use crate::session_host::{PointerAction, SessionHost};
 
@@ -190,6 +191,38 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativePointer<'caller
     let _ = catch_unwind(AssertUnwindSafe(|| {
         host.pointer(action, x, y, dx, dy, scale_factor);
     }));
+}
+
+/// Phase 4a: one raw Android touch sample → command queue. Primitives only; the render thread
+/// converts the record to `egui::Event`s. Mirrors `nativePointer`'s guard pattern (existing
+/// `host_from_handle` boundary helper + panic catch); introduces no new unsafe logic.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeInput<'caller>(
+    _env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+    phase: jint,
+    pointer_id: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+    emulate: jboolean,
+) {
+    let Some(host) = (unsafe { host_from_handle(handle) }) else {
+        return;
+    };
+    let Some(phase) = TouchPhaseSend::from_i32(phase) else {
+        return;
+    };
+    let record = InputRecord {
+        phase,
+        pointer_id,
+        x_px: x,
+        y_px: y,
+        pressure,
+        emulate_pointer: emulate,
+    };
+    let _ = catch_unwind(AssertUnwindSafe(|| host.input(record)));
 }
 
 #[unsafe(no_mangle)]

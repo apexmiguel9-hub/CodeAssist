@@ -7,6 +7,8 @@
 //! JNI communicates only via a command queue (`mpsc::Sender<Command>`) and a `Send + Sync` status
 //! snapshot. There is no eframe/winit host and no second GPU instance.
 
+mod input;
+
 #[cfg(target_os = "android")]
 mod jni_bridge;
 mod renderer;
