@@ -106,10 +106,10 @@ fun VoidXMode(context: ViewModeContext) {
     // service pauses the render thread (no invisible GPU work, keyboard released, pumps idle);
     // uncovering resumes it. The SurfaceView is never detached across mode switches — its
     // surface survives, which is what eliminates the blue-screen bug.
-    DisposableEffect(context.hostCovered) {
-        VoidXService.setHostCovered(context.hostCovered)
-    }
+    // (LaunchedEffect, idempotent + instrumented: setHostCovered early-returns on unchanged
+    // state; a LaunchedEffect avoids DisposableEffect's DisposableEffectResult contract.)
     LaunchedEffect(context.hostCovered, context.filePath) {
+        VoidXService.setHostCovered(context.hostCovered)
         Log.i("VoidXNative", "voidx host: covered=${context.hostCovered} file=${context.filePath}")
     }
 
