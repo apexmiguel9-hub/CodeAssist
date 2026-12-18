@@ -65,14 +65,17 @@ fun VoidXMode(context: ViewModeContext) {
         }
     }
 
-    // Phase 4c Bug C: while the visual editor is on screen, poll the status snapshot so the soft
-    // keyboard follows egui's IME request. Model 2 holds: the render thread never calls JNI —
-    // egui publishes `imeRequested` in the snapshot and this loop turns it into focus +
-    // show/hide on the main thread. 150 ms keeps the keyboard in step with negligible overhead.
+    // Phase 4c Bug C + Phase 4d Incremento B: while the visual editor is on screen, poll the
+    // status snapshot so (a) the soft keyboard follows egui's IME request and (b) a renderer-side
+    // surface failure (`surfaceError`: caught panic / exhausted recovery) triggers a re-attach of
+    // the still-valid SurfaceHolder surface. Model 2 holds: the render thread never calls JNI —
+    // it publishes flags in the snapshot and this loop acts on the main thread. 150 ms keeps both
+    // in step with negligible overhead (the recovery pump adds its own 1→8 s backoff).
     LaunchedEffect(ready) {
         if (!ready) return@LaunchedEffect
         while (true) {
             VoidXService.pumpIme()
+            VoidXService.pumpSurfaceRecovery()
             delay(IME_POLL_MS)
         }
     }

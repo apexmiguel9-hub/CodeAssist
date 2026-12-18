@@ -7,11 +7,14 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use epaint::textures::TexturesDelta;
 use epaint::ClippedPrimitive;
-use wgpu::CurrentSurfaceTexture;
+use wgpu::{CurrentSurfaceTexture, UncapturedErrorHandler};
 
 /// RAII wrapper around an acquired Android `ANativeWindow*`.
 ///
@@ -44,10 +47,35 @@ impl Drop for OwnedNativeWindow {
     fn drop(&mut self) {
         #[cfg(target_os = "android")]
         unsafe {
+            // Incremento B: log the release so the ANativeWindow lifetime is traceable in
+            // logcat (attach → … → release). Drops happen ONLY on the render thread, always
+            // after any wgpu::Surface built from this window (field order in ActiveSurface).
+            log::info!("voidx: ANativeWindow released");
             ndk_sys::ANativeWindow_release(self.ptr.as_ptr().cast());
         }
     }
 }
+
+/// Surface lifecycle state (Incremento B / Bug B). The render loop must NEVER present on a
+/// surface whose `configure` failed: its swapchain state is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceState {
+    /// No active surface (never attached, detached, or invalidated after a panic).
+    Detached,
+    /// Configured and safe to present.
+    Ready,
+    /// `configure` failed (e.g. `GpuWaitTimeout` on PowerVR): never present; the render loop
+    /// retries recovery with backoff via [`GpuPresenter::try_recover`].
+    Invalid,
+}
+
+/// Recovery tuning (Incremento B): consecutive failed reconfigure attempts before the surface
+/// is dropped and handed back to the Kotlin pump for a fresh attach.
+const MAX_RECOVERY_ATTEMPTS: u32 = 8;
+/// First recovery backoff step; multiplied by the attempt number.
+const RECOVERY_BASE_BACKOFF: Duration = Duration::from_millis(250);
+/// Bounded GPU drain before every `configure` (see `drain_gpu`).
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 struct GpuState {
     adapter: wgpu::Adapter,
@@ -83,6 +111,26 @@ pub struct GpuPresenter {
     /// `Device`/`Queue` as the Vulkan presenter. Single owner: no second surface, no second
     /// swapchain, no second Device/Queue.
     egui_renderer: Option<Renderer>,
+    // ---- Incremento B (Bug B): surface safety state machine + wgpu error sink ----
+    /// Explicit surface lifecycle state. `present` refuses anything but `Ready`.
+    surface_state: SurfaceState,
+    /// Monotonic surface generation (logged on attach/resize/detach/recovery).
+    surface_gen: u64,
+    /// Count of uncaptured wgpu errors routed to our handler instead of wgpu's default FATAL
+    /// handler (panic). Sampled around every `Surface::configure` call to detect failure.
+    wgpu_error_count: Arc<AtomicU64>,
+    /// Last uncaptured wgpu error message (logs + status).
+    wgpu_last_error: Arc<Mutex<Option<String>>>,
+    /// Handler installed on the Device via `on_uncaptured_error` (created once in `new`).
+    /// It only bumps an atomic and stores a string: no blocking, no !Send state, safe to run
+    /// synchronously on the render thread.
+    error_handler: Arc<dyn UncapturedErrorHandler>,
+    /// Earliest instant for the next recovery retry (backoff).
+    recovery_retry_at: Option<Instant>,
+    /// Consecutive failed recovery attempts.
+    recovery_failures: u32,
+    /// Set when recovery gave up and dropped the surface; the Kotlin pump re-attaches.
+    recovery_gave_up: bool,
 }
 
 impl GpuPresenter {
@@ -93,7 +141,41 @@ impl GpuPresenter {
         // vendor 0x1010 in SPIR-V debug-info generation. Do not alter that workaround here.
         desc.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(desc);
-        Self { instance, gpu: None, active: None, egui_renderer: None }
+
+        // Incremento B (Bug B): wgpu's default uncaptured-error handler PANICS ("Handling wgpu
+        // errors as fatal by default") — that is exactly what killed `voidx-render` on
+        // `GpuWaitTimeout` during keyboard resizes. Route errors to this handler instead: it
+        // runs synchronously on the calling (render) thread, never blocks, and touches no
+        // !Send state — only an atomic counter and the last message.
+        let wgpu_error_count = Arc::new(AtomicU64::new(0));
+        let wgpu_last_error = Arc::new(Mutex::new(None));
+        let count_cb = Arc::clone(&wgpu_error_count);
+        let last_cb = Arc::clone(&wgpu_last_error);
+        let error_handler: Arc<dyn UncapturedErrorHandler> = Arc::new(move |err: wgpu::Error| {
+            let n = count_cb.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Ok(mut slot) = last_cb.lock() {
+                *slot = Some(err.to_string());
+            }
+            // Rate-limited: an error storm must never flood logcat.
+            if n <= 5 || n % 100 == 0 {
+                log::error!("voidx: uncaptured wgpu error #{n}: {err}");
+            }
+        });
+
+        Self {
+            instance,
+            gpu: None,
+            active: None,
+            egui_renderer: None,
+            surface_state: SurfaceState::Detached,
+            surface_gen: 0,
+            wgpu_error_count,
+            wgpu_last_error,
+            error_handler,
+            recovery_retry_at: None,
+            recovery_failures: 0,
+            recovery_gave_up: false,
+        }
     }
 
     /// Initialize the egui renderer with the same `Device` and `Queue` as the Vulkan presenter.
@@ -146,7 +228,156 @@ impl GpuPresenter {
     }
 
     pub fn detach_surface(&mut self) {
+        if self.active.is_some() {
+            log::info!("voidx: surface detached gen={}", self.surface_gen);
+        }
+        // Drop order matters: `ActiveSurface` drops the wgpu::Surface BEFORE the
+        // OwnedNativeWindow (field declaration order) — the ANativeWindow reference is
+        // released only after the Vulkan surface is gone.
         self.active = None;
+        self.surface_state = SurfaceState::Detached;
+        self.recovery_retry_at = None;
+        self.recovery_failures = 0;
+    }
+
+    /// Current surface lifecycle state (Incremento B).
+    pub fn surface_state(&self) -> SurfaceState {
+        self.surface_state
+    }
+
+    /// Surface generation (Incremento B logging/identity).
+    pub fn surface_gen(&self) -> u64 {
+        self.surface_gen
+    }
+
+    /// Last uncaptured wgpu error message (Incremento B).
+    pub fn last_wgpu_error(&self) -> Option<String> {
+        self.wgpu_last_error.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// True while a failed surface awaits an in-place recovery retry (render loop uses this to
+    /// switch from an indefinite condvar wait to a timed wake).
+    pub fn recovery_pending(&self) -> bool {
+        self.surface_state == SurfaceState::Invalid
+    }
+
+    /// Sleep slice for the render loop's timed wait during recovery: time remaining until the
+    /// next retry deadline, capped so notifications stay responsive.
+    pub fn recovery_wait_slice(&self) -> Duration {
+        let until = self.recovery_retry_at.unwrap_or_else(Instant::now);
+        let now = Instant::now();
+        if until <= now {
+            return Duration::ZERO;
+        }
+        (until - now).min(Duration::from_millis(250))
+    }
+
+    /// True when the next recovery retry deadline has arrived (render loop breaks out of its
+    /// timed wait and calls [`GpuPresenter::try_recover`]).
+    pub fn recovery_retry_due(&self) -> bool {
+        match self.recovery_retry_at {
+            Some(at) => Instant::now() >= at,
+            None => false,
+        }
+    }
+
+    /// True after recovery gave up (surface dropped; Kotlin pump must re-attach). Cleared on
+    /// the next attach attempt.
+    pub fn recovery_gave_up(&self) -> bool {
+        self.recovery_gave_up
+    }
+
+    /// Last-resort invalidation after a CAUGHT panic (Incremento B): the surface and every
+    /// derived state may be unknowable — never present it again. Dropping happens on the
+    /// render thread and releases the ANativeWindow reference safely (refcounted; Android may
+    /// still hold its own reference until the SurfaceHolder tears down).
+    pub fn invalidate_after_panic(&mut self) {
+        log::error!(
+            "voidx: renderer invalidated after panic (gen {}); surface dropped, awaiting re-attach",
+            self.surface_gen
+        );
+        self.active = None;
+        self.surface_state = SurfaceState::Detached;
+        self.recovery_retry_at = None;
+        self.recovery_failures = 0;
+        self.recovery_gave_up = true;
+    }
+
+    /// Bounded GPU drain before a `configure` (Incremento B). VERIFIED in the fork
+    /// (wgpu-core `configure_surface`): the idle wait is UNCONDITIONAL and a non-empty queue at
+    /// entry breaks into `GpuWaitTimeout` — a fresh surface does NOT avoid it. Draining in-flight
+    /// submissions first makes the subsequent configure succeed whenever the GPU goes idle within
+    /// the bounded wait. Render thread only; the main thread no longer waits on resize at all.
+    fn drain_gpu(&self) {
+        if let Some(gpu) = &self.gpu {
+            let poll = wgpu::PollType::Wait { submission_index: None, timeout: Some(DRAIN_TIMEOUT) };
+            match gpu.device.poll(poll) {
+                Ok(status) => log::debug!("voidx: gpu drained before configure: {status:?}"),
+                Err(e) => log::warn!("voidx: gpu drain before configure failed: {e}"),
+            }
+        }
+    }
+
+    /// Retry a failed `configure` on the retained surface (Incremento B). Called from the render
+    /// loop while [`SurfaceState::Invalid`], honoring [`RECOVERY_BASE_BACKOFF`]. After
+    /// `MAX_RECOVERY_ATTEMPTS` the surface is dropped (render thread owns it; dropping releases
+    /// the ANativeWindow reference safely) and [`GpuPresenter::recovery_gave_up`] tells the Kotlin
+    /// pump to re-attach a fresh one. Returns true when the surface became Ready.
+    pub fn try_recover(&mut self) -> bool {
+        if self.surface_state != SurfaceState::Invalid {
+            return false;
+        }
+        if self.active.is_none() {
+            self.surface_state = SurfaceState::Detached;
+            return false;
+        }
+        if self.recovery_failures >= MAX_RECOVERY_ATTEMPTS {
+            log::error!(
+                "voidx: surface recovery exhausted (gen {}); dropping for Kotlin re-attach",
+                self.surface_gen
+            );
+            self.active = None;
+            self.surface_state = SurfaceState::Detached;
+            self.recovery_retry_at = None;
+            self.recovery_gave_up = true;
+            return false;
+        }
+        if let Some(at) = self.recovery_retry_at {
+            if Instant::now() < at {
+                return false;
+            }
+        }
+        let Some(gpu) = self.gpu.as_ref() else { return false };
+        let Some(active) = self.active.as_mut() else { return false };
+        let poll = wgpu::PollType::Wait { submission_index: None, timeout: Some(DRAIN_TIMEOUT) };
+        let _ = gpu.device.poll(poll);
+        let errors_before = self.wgpu_error_count.load(Ordering::Relaxed);
+        let t0 = Instant::now();
+        active.surface.configure(&gpu.device, &active.config);
+        let ms = t0.elapsed().as_millis();
+        let ok = self.wgpu_error_count.load(Ordering::Relaxed) == errors_before;
+        let last = self.wgpu_last_error.lock().ok().and_then(|g| g.clone());
+        self.recovery_failures += 1;
+        if ok {
+            let attempts = self.recovery_failures;
+            self.surface_state = SurfaceState::Ready;
+            self.recovery_retry_at = None;
+            self.recovery_failures = 0;
+            log::info!(
+                "voidx: surface recovered gen={} {}x{} after {attempts} attempt(s), {ms} ms",
+                self.surface_gen,
+                active.config.width,
+                active.config.height
+            );
+            return true;
+        }
+        self.recovery_retry_at = Some(Instant::now() + RECOVERY_BASE_BACKOFF * self.recovery_failures);
+        log::warn!(
+            "voidx: surface recovery attempt {} failed after {ms} ms ({}); backing off",
+            self.recovery_failures,
+            last.unwrap_or_default()
+        );
+        false
     }
 
     pub fn attach_surface(
@@ -157,6 +388,8 @@ impl GpuPresenter {
     ) -> Result<(), String> {
         // Drop any old surface before binding a new one.
         self.active = None;
+        self.surface_state = SurfaceState::Detached;
+        self.recovery_gave_up = false;
 
         let surface = Self::create_surface(&self.instance, &window)?;
         let width = width.max(1);
@@ -169,6 +402,12 @@ impl GpuPresenter {
 
         if !compatible {
             self.gpu = Some(Self::init_gpu(&self.instance, &surface)?);
+            // Incremento B: install the uncaptured-error handler on the (single) Device so
+            // wgpu errors are logged + counted instead of panicking the render thread.
+            if let Some(gpu) = self.gpu.as_ref() {
+                gpu.device.on_uncaptured_error(Arc::clone(&self.error_handler));
+                log::info!("voidx: wgpu uncaptured-error handler installed");
+            }
         }
 
         let gpu = self
@@ -181,23 +420,95 @@ impl GpuPresenter {
         config.format = gpu.surface_format;
         config.width = width;
         config.height = height;
-        surface.configure(&gpu.device, &config);
 
+        // Incremento B (Bug B): drain in-flight work first — `configure_surface` fails with
+        // GpuWaitTimeout when the queue is non-empty at entry (verified in the fork).
+        self.drain_gpu();
+        let errors_before = self.wgpu_error_count.load(Ordering::Relaxed);
+        let t0 = Instant::now();
+        surface.configure(&gpu.device, &config);
+        let configure_ms = t0.elapsed().as_millis();
+        let configure_failed = self.wgpu_error_count.load(Ordering::Relaxed) > errors_before;
+
+        self.surface_gen += 1;
+        // Keep the surface (even unconfigured) so `try_recover` can reconfigure it in place;
+        // the render loop never presents while the state is not Ready.
         self.active = Some(ActiveSurface { surface, config, _window: window });
+        if configure_failed {
+            self.surface_state = SurfaceState::Invalid;
+            self.recovery_failures = 0;
+            self.recovery_retry_at = Some(Instant::now() + RECOVERY_BASE_BACKOFF);
+            let msg = format!(
+                "Surface::configure failed on attach (gen {}, {width}x{height}, {configure_ms} ms): {}",
+                self.surface_gen,
+                self.wgpu_last_error.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+            );
+            log::error!("voidx: {msg}");
+            return Err(msg);
+        }
+        self.surface_state = SurfaceState::Ready;
+        self.recovery_failures = 0;
+        self.recovery_retry_at = None;
+        log::info!(
+            "voidx: surface attached gen={gen} {width}x{height} configure={configure_ms} ms",
+            gen = self.surface_gen
+        );
         Ok(())
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        let Some(active) = self.active.as_mut() else { return };
+    /// Resize the swapchain. Incremento B (Bug B): returns `Result` — a failed `configure`
+    /// (GpuWaitTimeout on PowerVR) marks the surface [`SurfaceState::Invalid`] instead of
+    /// panicking, and the render loop retries via [`GpuPresenter::try_recover`]. The main
+    /// thread never waits on this (fire-and-forget op), so a slow GPU cannot ANR it.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
-        if active.config.width == w && active.config.height == h {
-            return;
+        let Some(gpu) = self.gpu.as_ref() else { return Ok(()) };
+        let Some(active) = self.active.as_mut() else { return Ok(()) };
+        if self.surface_state != SurfaceState::Ready {
+            // Invalid: the recovery loop reconfigures with the latest dims; never hammer here.
+            active.config.width = w;
+            active.config.height = h;
+            return Ok(());
         }
+        if active.config.width == w && active.config.height == h {
+            return Ok(());
+        }
+        let old = (active.config.width, active.config.height);
         active.config.width = w;
         active.config.height = h;
+
+        // Bounded drain, then configure with error detection (field-level borrows only).
+        let poll = wgpu::PollType::Wait { submission_index: None, timeout: Some(DRAIN_TIMEOUT) };
+        if let Some(gpu_ref) = self.gpu.as_ref() {
+            let _ = gpu_ref.device.poll(poll);
+        }
+        let errors_before = self.wgpu_error_count.load(Ordering::Relaxed);
+        let t0 = Instant::now();
         active.surface.configure(&gpu.device, &active.config);
+        let ms = t0.elapsed().as_millis();
+        let failed = self.wgpu_error_count.load(Ordering::Relaxed) > errors_before;
+
+        if failed {
+            self.surface_state = SurfaceState::Invalid;
+            self.recovery_failures = 0;
+            self.recovery_retry_at = Some(Instant::now() + RECOVERY_BASE_BACKOFF);
+            let msg = format!(
+                "Surface::configure failed on resize ({},{}) -> ({w},{h}) after {ms} ms: {}",
+                old.0,
+                old.1,
+                self.wgpu_last_error.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+            );
+            log::error!("voidx: {msg}");
+            return Err(msg);
+        }
+        log::info!(
+            "voidx: surface resized gen={gen} ({ox},{oy})->({w},{h}) configure={ms} ms",
+            gen = self.surface_gen,
+            ox = old.0,
+            oy = old.1
+        );
+        Ok(())
     }
 
     /// Render one A1 frame: egui-wgpu is the single presentation path for the whole interface and
@@ -215,6 +526,11 @@ impl GpuPresenter {
         let Some(active) = self.active.as_mut() else {
             return Ok(PresentOutcome::Presented);
         };
+        // Incremento B (Bug B): NEVER present on a surface that is not Ready — after a failed
+        // configure its swapchain state is unknown. The render loop runs `try_recover` instead.
+        if self.surface_state != SurfaceState::Ready {
+            return Err(format!("present skipped: surface state is {:?}", self.surface_state));
+        }
 
         // Acquire the swapchain frame.
         let frame = match active.surface.get_current_texture() {
@@ -233,10 +549,30 @@ impl GpuPresenter {
             CurrentSurfaceTexture::Lost => {
                 let surface = Self::create_surface(&self.instance, &active._window)?;
                 active.surface = surface;
+                // Incremento B: the recreate-configure can itself fail (GpuWaitTimeout); detect
+                // via the error counter and enter recovery instead of presenting on garbage.
+                let errors_before = self.wgpu_error_count.load(Ordering::Relaxed);
                 active.surface.configure(&gpu.device, &active.config);
+                if self.wgpu_error_count.load(Ordering::Relaxed) > errors_before {
+                    self.surface_state = SurfaceState::Invalid;
+                    self.recovery_failures = 0;
+                    self.recovery_retry_at = Some(Instant::now() + RECOVERY_BASE_BACKOFF);
+                    log::error!("voidx: surface Lost -> recreated -> configure FAILED; entering recovery");
+                } else {
+                    log::warn!("voidx: surface Lost -> recreated (gen {})", self.surface_gen);
+                }
                 return Ok(PresentOutcome::NeedsRedraw);
             }
-            CurrentSurfaceTexture::Validation => return Err("wgpu surface validation error".into()),
+            CurrentSurfaceTexture::Validation => {
+                // Incremento B: acquire failed on a surface whose configure state is unknown
+                // (e.g. a failed reconfigure left it unconfigured). Mark Invalid so the render
+                // loop enters recovery instead of looping on Err forever.
+                self.surface_state = SurfaceState::Invalid;
+                self.recovery_failures = 0;
+                self.recovery_retry_at = Some(Instant::now() + RECOVERY_BASE_BACKOFF);
+                log::error!("voidx: surface validation error on acquire; entering recovery");
+                return Err("wgpu surface validation error".into());
+            }
         };
 
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

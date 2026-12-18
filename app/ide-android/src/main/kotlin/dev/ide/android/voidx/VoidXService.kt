@@ -1,6 +1,8 @@
 package dev.ide.android.voidx
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import android.view.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,11 @@ data class VoidXSessionStatus(
     val error: String? = null,
     /** Phase 4c Bug C: egui's focused text edit wants the soft keyboard this frame. */
     val imeRequested: Boolean = false,
+    /**
+     * Phase 4d Incremento B: the render thread hit a fatal surface event (caught panic or
+     * exhausted in-place recovery). The pump re-attaches the still-valid SurfaceHolder surface.
+     */
+    val surfaceError: Boolean = false,
 )
 
 /**
@@ -252,6 +259,36 @@ object VoidXService {
         }
     }
 
+    @Volatile
+    private var lastRecoveryAttemptMs = 0L
+
+    @Volatile
+    private var recoveryBackoffMs = 1_000L
+
+    /**
+     * Phase 4d Incremento B: renderer-side surface-failure recovery. The render thread sets
+     * `surfaceError` when a caught panic invalidated the surface or the in-place recovery was
+     * exhausted; the pump (main thread, same ~150 ms cadence as [pumpIme]) re-attaches the
+     * still-valid SurfaceHolder surface. Exponential backoff (1 s doubling to 8 s) so a stuck
+     * render thread can never turn the pump into a jank loop — [attachSurface] has its own
+     * bounded ACK timeout, and the main thread never blocks indefinitely on the renderer.
+     */
+    fun pumpSurfaceRecovery() {
+        if (!status.surfaceError) {
+            recoveryBackoffMs = 1_000L
+            return
+        }
+        val view = surfaceView ?: return
+        // The host still holds a surface: its in-place recovery (try_recover) is running.
+        if (status.hasSurface) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRecoveryAttemptMs < recoveryBackoffMs) return
+        lastRecoveryAttemptMs = now
+        recoveryBackoffMs = (recoveryBackoffMs * 2).coerceAtMost(8_000L)
+        Log.w("VoidXNative", "pumpSurfaceRecovery: re-attaching surface after renderer failure (backoff ${recoveryBackoffMs} ms)")
+        view.recoverHostSurface()
+    }
+
     fun refreshStatus() {
         val handle = sessionHandle
         if (handle == 0L) return
@@ -306,6 +343,7 @@ object VoidXService {
                 paused = snapshot.optBoolean("paused", status.paused),
                 error = snapshot.optString("lastError", "").takeIf { it.isNotEmpty() },
                 imeRequested = snapshot.optBoolean("imeRequested", status.imeRequested),
+                surfaceError = snapshot.optBoolean("surfaceError", status.surfaceError),
             )
             true
         }.getOrElse {

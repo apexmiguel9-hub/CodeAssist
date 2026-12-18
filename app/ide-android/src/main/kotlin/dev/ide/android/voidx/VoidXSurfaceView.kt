@@ -177,6 +177,19 @@ class VoidXSurfaceView(
         }
     }
 
+    /**
+     * Phase 4d Incremento B: rebuild the host surface after a renderer-side failure (status
+     * `surfaceError`: a caught panic or an exhausted in-place recovery dropped the native side).
+     * The SurfaceHolder surface is still valid — only the native Vulkan surface was dropped.
+     * Runs on the main thread from the [VoidXMode] pump, under the service's bounded backoff.
+     */
+    fun recoverHostSurface() {
+        val s = holder.surface ?: return
+        if (width <= 0 || height <= 0) return
+        service.detachSurface(this)
+        surfaceAttached = service.attachSurface(this, s, width, height, density)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (VoidXService.inputRoute == InputRoute.EguiRaw) {
