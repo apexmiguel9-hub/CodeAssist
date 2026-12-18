@@ -70,9 +70,9 @@ fun VoidXMode(context: ViewModeContext) {
                 else -> Unit
             }
         }
-        lifecycleOwner?.addObserver(observer)
+        lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose {
-            lifecycleOwner?.removeObserver(observer)
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
             VoidXService.setPaused(false)
         }
     }
