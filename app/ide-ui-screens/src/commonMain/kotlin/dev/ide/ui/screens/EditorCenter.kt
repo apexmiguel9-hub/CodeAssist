@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.DisposableEffect
@@ -623,7 +622,7 @@ internal fun EditorCenter(
                         val persistentHost = ViewModeRegistry.forFile(active.path).firstOrNull { it.persistentHost }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             if (persistentHost != null) {
-                                Box(Modifier.matchParentSize()) {
+                                Box(Modifier.fillMaxSize()) {
                                     persistentHost.content(
                                         rememberViewModeContext(
                                             state,
@@ -664,7 +663,7 @@ internal fun EditorCenter(
                                         // The active mode IS the persistent host: its content is the bottom
                                         // layer already composed above — nothing goes on top of it.
                                         contributed.persistentHost -> Unit
-                                        else -> Box(Modifier.matchParentSize()) {
+                                        else -> Box(Modifier.fillMaxSize()) {
                                             contributed.content(rememberViewModeContext(state, active))
                                         }
                                     }
