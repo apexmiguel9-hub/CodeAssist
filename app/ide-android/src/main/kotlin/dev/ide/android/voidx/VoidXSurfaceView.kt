@@ -201,7 +201,7 @@ class VoidXSurfaceView(
             val now = SystemClock.elapsedRealtime()
             if (s == lastCommitText && now - lastCommitMs < KEY_EVENT_DEDUPE_MS) return false
             service.sendIme(VoidXJni.IME_COMMIT, s)
-            true
+            return true
         }
 
         private companion object {
