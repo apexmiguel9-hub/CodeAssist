@@ -458,6 +458,28 @@ internal fun EditorCenter(
                             }
                         }) else null,
                     )
+                    // The contributed visual mode's persistent host, hoisted for the auto-Zen effect
+                    // below and the mode cell further down (VoidX's SurfaceView layer).
+                    val persistentHost = active?.let { tab -> ViewModeRegistry.forFile(tab.path).firstOrNull { it.persistentHost } }
+                    // Auto-Zen (Fase 2.2): the visual editor gets the screen to itself. Entering VoidX
+                    // remembers whether Zen was already on and turns it on when it was not; leaving
+                    // turns Zen off only when auto-Zen had turned it on — a Zen that was already on is
+                    // never touched. The mode switch stays visible either way: in Zen the tabs strip's
+                    // trailing carries it, with the Zen exit button. Desktop never registers a
+                    // persistent host, so this is a no-op there.
+                    var zenBeforeVoidx by remember { mutableStateOf<Boolean?>(null) }
+                    LaunchedEffect(active?.path, active?.viewMode?.id, persistentHost?.id) {
+                        val inVoidx = persistentHost != null && active?.viewMode?.id == persistentHost?.id
+                        if (inVoidx) {
+                            if (zenBeforeVoidx == null) {
+                                zenBeforeVoidx = state.zenMode
+                                if (!state.zenMode) state.setZen(true)
+                            }
+                        } else if (zenBeforeVoidx != null) {
+                            if (zenBeforeVoidx == false) state.setZen(false)
+                            zenBeforeVoidx = null
+                        }
+                    }
                     if (active != null) {
                         EditorDaemonEffect(state, active, indexStatus) { hasPreview = it }
                         ChromeSlide(!state.zenMode) { BreadcrumbBar(state, active, hasPreview) }
@@ -619,7 +641,6 @@ internal fun EditorCenter(
                         // ViewModeContext.hostCovered so the hosted pane pauses safely (no invisible GPU work,
                         // no keyboard). Geometry is unchanged: the cell takes the same weight(1f) the branches
                         // used to take individually, and every branch fills the cell exactly as before.
-                        val persistentHost = ViewModeRegistry.forFile(active.path).firstOrNull { it.persistentHost }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             if (persistentHost != null) {
                                 Box(Modifier.fillMaxSize()) {
