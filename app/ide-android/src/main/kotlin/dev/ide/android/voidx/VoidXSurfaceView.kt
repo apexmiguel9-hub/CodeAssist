@@ -3,9 +3,9 @@ package dev.ide.android.voidx
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.SystemClock
+import android.text.InputType
 import android.util.Log
 import android.view.GestureDetector
-import android.view.InputType
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -153,14 +153,14 @@ class VoidXSurfaceView(
             lastCommitMs = SystemClock.elapsedRealtime()
             super.commitText(text, newCursorPosition)
             service.sendIme(VoidXJni.IME_COMMIT, s)
-            true
+            return true
         }
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
             composing = text?.toString()
             super.setComposingText(text, newCursorPosition)
             service.sendIme(VoidXJni.IME_PREEDIT, composing.orEmpty())
-            true
+            return true
         }
 
         override fun finishComposingText(): Boolean {
@@ -168,13 +168,13 @@ class VoidXSurfaceView(
             composing?.let { service.sendIme(VoidXJni.IME_COMMIT, it) }
             composing = null
             super.finishComposingText()
-            true
+            return true
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             super.deleteSurroundingText(beforeLength, afterLength)
             service.sendIme(VoidXJni.IME_DELETE, "", beforeLength, afterLength)
-            true
+            return true
         }
 
         override fun sendKeyEvent(event: android.view.KeyEvent?): Boolean {
@@ -189,8 +189,9 @@ class VoidXSurfaceView(
                 }
                 else -> {}
             }
-            if (event.action != KeyEvent.ACTION_DOWN) return false
-            val cp = event.unicodeChar
+            val ev = event ?: return false
+            if (ev.action != KeyEvent.ACTION_DOWN) return false
+            val cp = ev.unicodeChar
             if (cp <= 0 || Character.isISOControl(cp.toChar())) return false
             // An active composition means the IME feeds the engine through setComposingText;
             // a character KeyEvent now would duplicate it.
