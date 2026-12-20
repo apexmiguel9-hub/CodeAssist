@@ -2,8 +2,10 @@ package dev.ide.android.voidx
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import android.view.GestureDetector
+import android.view.InputType
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -105,15 +107,34 @@ class VoidXSurfaceView(
 
     override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? {
         if (!imeEditing) return super.onCreateInputConnection(outAttrs)
+        // The IME reads this contract to decide how to type: without a text inputType Gboard
+        // treats the SurfaceView as a non-text field and its composing flow degrades (measured:
+        // the default keyboard composed nothing while Unexpected Keyboard — a direct committer —
+        // and the translators' commitText did arrive). The standalone app proved the contract
+        // matters: its NativeActivity path always had a proper text EditorInfo.
+        outAttrs?.let { attrs ->
+            attrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            attrs.imeOptions = EditorInfo.IME_ACTION_NONE
+        }
         return VoidXInputConnection(this, service)
     }
 
     /**
      * Phase 4c Bug C: forwards the Android composing contract to the render thread, which maps it
      * to egui events (see `voidx/crates/voidx-android/src/input.rs::ime_to_egui_events`):
-     * setComposingText → Preedit, commitText/finishComposingText → Commit,
-     * deleteSurroundingText (+ IME DEL) → DeleteSurrounding, IME ENTER → Key(Enter).
-     * Hardware-keyboard KeyEvent support remains deferred (Phase 4c scope).
+     * setComposingText → Preedit, commitText → Commit, finishComposingText → Commit (what was
+     * being composed REMAINS, as BaseInputConnection's default does — dropping it would lose the
+     * word — and the engine's preedit ends with that commit), deleteSurroundingText (+ IME DEL)
+     * → DeleteSurrounding, IME ENTER → Key(Enter).
+     *
+     * Every override also calls `super`, so BaseInputConnection keeps the composing-span state
+     * the IME reads back (Gboard's composing flow depends on that contract).
+     *
+     * Character KeyEvents are forwarded as commits only when they do not duplicate what the IME
+     * already handled: keyboards may deliver characters either way (the standalone app's
+     * NativeActivity path proved the key-event route works), so a mirrored pair must not type
+     * twice — a recent identical commitText suppresses it, and an active composition means the
+     * IME is feeding the engine through setComposingText already.
      */
     private class VoidXInputConnection(
         view: View,
@@ -121,38 +142,70 @@ class VoidXSurfaceView(
     ) : BaseInputConnection(view, false) {
         private var composing: String? = null
 
+        /** The last text the IME committed, for the KeyEvent dedupe below. */
+        private var lastCommitText: String? = null
+        private var lastCommitMs = 0L
+
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             composing = null
-            service.sendIme(VoidXJni.IME_COMMIT, text?.toString().orEmpty())
-            return true
+            val s = text?.toString().orEmpty()
+            lastCommitText = s
+            lastCommitMs = SystemClock.elapsedRealtime()
+            super.commitText(text, newCursorPosition)
+            service.sendIme(VoidXJni.IME_COMMIT, s)
+            true
         }
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
             composing = text?.toString()
+            super.setComposingText(text, newCursorPosition)
             service.sendIme(VoidXJni.IME_PREEDIT, composing.orEmpty())
-            return true
+            true
         }
 
         override fun finishComposingText(): Boolean {
             // Android finishes a composition by committing what was being composed.
             composing?.let { service.sendIme(VoidXJni.IME_COMMIT, it) }
             composing = null
-            return true
+            super.finishComposingText()
+            true
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            super.deleteSurroundingText(beforeLength, afterLength)
             service.sendIme(VoidXJni.IME_DELETE, "", beforeLength, afterLength)
-            return true
+            true
         }
 
         override fun sendKeyEvent(event: android.view.KeyEvent?): Boolean {
-            // Only the soft keyboard's DEL/ENTER contract; see class doc.
             when (event?.keyCode) {
-                KeyEvent.KEYCODE_DEL -> service.sendIme(VoidXJni.IME_DELETE, "", 1, 0)
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> service.sendIme(VoidXJni.IME_ENTER)
-                else -> return false
+                KeyEvent.KEYCODE_DEL -> {
+                    service.sendIme(VoidXJni.IME_DELETE, "", 1, 0)
+                    return true
+                }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    service.sendIme(VoidXJni.IME_ENTER)
+                    return true
+                }
+                else -> {}
             }
-            return true
+            if (event.action != KeyEvent.ACTION_DOWN) return false
+            val cp = event.unicodeChar
+            if (cp <= 0 || Character.isISOControl(cp.toChar())) return false
+            // An active composition means the IME feeds the engine through setComposingText;
+            // a character KeyEvent now would duplicate it.
+            if (composing != null) return false
+            val s = String(Character.toChars(cp))
+            // A keyboard that mirrors its commitText as a KeyEvent must not type twice.
+            val now = SystemClock.elapsedRealtime()
+            if (s == lastCommitText && now - lastCommitMs < KEY_EVENT_DEDUPE_MS) return false
+            service.sendIme(VoidXJni.IME_COMMIT, s)
+            true
+        }
+
+        private companion object {
+            /** A mirrored commit/KeyEvent pair lands within milliseconds; 250 ms is generous. */
+            const val KEY_EVENT_DEDUPE_MS = 250L
         }
     }
 
