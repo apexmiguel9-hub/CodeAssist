@@ -16,15 +16,15 @@ voidx-core = { path = "crates/voidx-core" }
 voidx-render = { path = "crates/voidx-render" }
 
 # Reuse the decoupled VoidX/FigCraft engine and renderer crates (zero egui dependencies).
-figcraft-geom = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-color = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-doc = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-layout = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-text = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-pathops = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-format = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-render = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
-figcraft-engine = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
+figcraft-geom = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-color = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-doc = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-layout = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-text = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-pathops = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-format = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-render = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
+figcraft-engine = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
 
 # Pinned wgpu 30.0.1 fork with the PowerVR (vendor_id == 0x1010) SPIR-V debug info fix.
 wgpu = { git = "https://github.com/apexmiguel9-hub/wgpu.git", rev = "5e615d45c26e80085cb88373669ce059ad16b601", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
@@ -35,7 +35,7 @@ wgpu = { git = "https://github.com/apexmiguel9-hub/wgpu.git", rev = "5e615d45c26
 egui = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df", default-features = false }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "dcd4de1fbc7502c3a2d69476d9665610947440df", default-features = false }
-figcraft-ui-egui = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "c8090c2b79e95ea87c7dba3662f4fe4b45a0c819" }
+figcraft-ui-egui = { git = "https://github.com/apexmiguel9-hub/VoidXStudio.git", rev = "f623f30f000b12ccdcd57209b2df297878d6d778" }
 
 tiny-skia = "0.12"
 serde = { version = "1", features = ["derive", "rc"] }
