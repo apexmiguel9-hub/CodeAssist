@@ -1,6 +1,7 @@
 package dev.ide.android.voidx
 
 import android.content.Context
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
@@ -87,11 +88,18 @@ object VoidXService {
     @Volatile
     var inputRoute: InputRoute = InputRoute.EguiRaw
 
+    /** The night mode last reported to the native side ([syncNightMode]), for change detection. */
+    @Volatile
+    private var lastNightMode: Boolean? = null
+
     var status by mutableStateOf(VoidXSessionStatus())
         private set
 
     fun ensureInitialized(context: Context): Boolean {
-        if (sessionHandle != 0L) return true
+        if (sessionHandle != 0L) {
+            syncNightMode(context)
+            return true
+        }
         synchronized(lock) {
             if (sessionHandle != 0L) return true
             val load = VoidXJni.ensureLoaded(context.applicationContext)
@@ -112,8 +120,26 @@ object VoidXService {
             sessionHandle = handle
             status = status.copy(loadStatus = load, initialized = true, error = null)
         }
+        syncNightMode(context)
         refreshStatus()
         return true
+    }
+
+    /**
+     * Reports Android's night mode to the native side so a "system" theme in the visual editor
+     * follows it (the default theme is dark; this is the fallback for an explicit "system"
+     * choice). Called after init and on every [ensureInitialized] pass — the Compose side calls
+     * that per composition — so a night-mode change lands on the next frame even without an
+     * activity recreation; the JNI call only goes out when the value changed.
+     */
+    private fun syncNightMode(context: Context) {
+        val handle = sessionHandle
+        if (handle == 0L) return
+        val config = context.resources.configuration
+        val night = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        if (lastNightMode == night) return
+        lastNightMode = night
+        VoidXJni.nativeSetNightMode(handle, night)
     }
 
     fun activateFile(filePath: String, text: String?) {

@@ -47,6 +47,12 @@ impl SessionAdapter {
         figcraft_text::scan_system_fonts();
         let mut session = Session::empty();
         session.set_ui_dark(true);
+        // Dark interface by default (dark grey chrome, not only dark pages): the integration has
+        // no windowing stack to report a system theme, so the engine's "system" default resolved
+        // to light — white menus and popovers over dark pages. View ▸ Theme still overrides it
+        // for the session; a "system" choice follows Android's night mode through the backend's
+        // `system_dark()` (reported by `nativeSetNightMode`).
+        session.prefs.theme = "dark".into();
         let _ = session.execute("file.new", &json!({ "name": "VoidX Studio" }));
         session
     }

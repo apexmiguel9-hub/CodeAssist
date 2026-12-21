@@ -170,6 +170,25 @@ pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeSetPaused<'call
     }));
 }
 
+/// The Kotlin side reports Android's night mode (`Configuration.uiMode`'s night bits) so a
+/// "system" theme in the visual editor follows it. The flag is process-global (the handle only
+/// validates the caller, like every other entry); the render thread reads it while a "system"
+/// theme resolves.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativeSetNightMode<'caller>(
+    _env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+    night: jboolean,
+) {
+    if unsafe { host_from_handle(handle) }.is_none() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        crate::voidx_egui_host::set_night_mode(night);
+    }));
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_ide_android_voidx_VoidXJni_nativePointer<'caller>(
     _env: EnvUnowned<'caller>,

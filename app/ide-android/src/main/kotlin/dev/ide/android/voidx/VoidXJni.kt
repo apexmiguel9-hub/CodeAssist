@@ -119,6 +119,10 @@ object VoidXJni {
     @JvmStatic
     external fun nativeSetPaused(handle: Long, paused: Boolean)
 
+    /** Reports Android's night mode so a "system" theme in the visual editor follows it. */
+    @JvmStatic
+    external fun nativeSetNightMode(handle: Long, night: Boolean)
+
     @JvmStatic
     external fun nativePointer(
         handle: Long,
