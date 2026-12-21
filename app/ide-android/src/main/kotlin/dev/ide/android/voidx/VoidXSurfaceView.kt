@@ -100,13 +100,26 @@ class VoidXSurfaceView(
         } else {
             imm.hideSoftInputFromWindow(windowToken, 0)
             clearFocus()
+            inputConnection = null
         }
     }
 
     override fun onCheckIsTextEditor(): Boolean = imeEditing
 
+    /**
+     * The editor's input connection, reused while it keeps the keyboard. Android may call
+     * [onCreateInputConnection] again during the IME animation (a resize or a focus change while
+     * `WindowInsets.ime` animates); handing back the same connection keeps the IME's composing
+     * state — and the keyboard — from resetting, which was the flicker. Cleared when editing
+     * stops, so the next editing session starts from a fresh connection.
+     */
+    private var inputConnection: VoidXInputConnection? = null
+
     override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? {
-        if (!imeEditing) return super.onCreateInputConnection(outAttrs)
+        if (!imeEditing) {
+            inputConnection = null
+            return super.onCreateInputConnection(outAttrs)
+        }
         // The IME reads this contract to decide how to type: without a text inputType Gboard
         // treats the SurfaceView as a non-text field and its composing flow degrades (measured:
         // the default keyboard composed nothing while Unexpected Keyboard — a direct committer —
@@ -116,7 +129,7 @@ class VoidXSurfaceView(
             attrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             attrs.imeOptions = EditorInfo.IME_ACTION_NONE
         }
-        return VoidXInputConnection(this, service)
+        return inputConnection ?: VoidXInputConnection(this, service).also { inputConnection = it }
     }
 
     /**
