@@ -3,6 +3,7 @@
 package dev.ide.ui.components
 
 import dev.ide.ui.ext.NewFileTemplateRequest
+import dev.ide.ui.theme.FileCategoryColors
 import dev.ide.ui.theme.Ide
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import dev.ide.ui.backend.FileCategory
 import dev.ide.ui.backend.PackageSegment
 import dev.ide.ui.backend.TreeNode
 import dev.ide.ui.backend.UiNewFileTemplate
@@ -127,6 +129,9 @@ data class NewEntryRequest(
     val kind: NewEntryKind,
     val dirLabel: String,
     val packages: List<PackageSegment> = emptyList(),
+    /** The category the chips start on, inferred from the target route; [FileCategory.Main] is never a
+     *  chip (it is auto-assigned to the entry point), so a Main suggestion here lands on None. */
+    val suggestedCategory: FileCategory = FileCategory.None,
 )
 
 /**
@@ -141,7 +146,7 @@ data class NewEntryRequest(
 fun NewEntryDialog(
     request: NewEntryRequest?,
     onDismiss: () -> Unit,
-    onCreate: (dirPath: String, name: String, kind: NewEntryKind) -> Unit,
+    onCreate: (dirPath: String, name: String, kind: NewEntryKind, category: FileCategory) -> Unit,
 ) {
     var shown by remember { mutableStateOf<NewEntryRequest?>(null) }
     if (request != null) shown = request
@@ -154,12 +159,17 @@ fun NewEntryDialog(
 private fun NewEntryPanel(
     req: NewEntryRequest,
     onDismiss: () -> Unit,
-    onCreate: (String, String, NewEntryKind) -> Unit,
+    onCreate: (String, String, NewEntryKind, FileCategory) -> Unit,
 ) {
     val isFolder = req.kind == NewEntryKind.Folder
     var name by remember(req) { mutableStateOf("") }
     // The package level to create in; defaults to the level the action was launched from.
     var targetDir by remember(req) { mutableStateOf(req.dirPath) }
+    // The category the file will be created with; Main is auto-assigned to the entry point and is not a
+    // chip, so a Main suggestion here (defensively) lands on None.
+    var category by remember(req) {
+        mutableStateOf(if (req.suggestedCategory == FileCategory.Main) FileCategory.None else req.suggestedCategory)
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(req) { runCatching { focus.requestFocus() } }
 
@@ -170,7 +180,7 @@ private fun NewEntryPanel(
 
     fun submit() {
         if (!valid) return
-        onCreate(targetDir, trimmed, req.kind)
+        onCreate(targetDir, trimmed, req.kind, category)
         onDismiss()
     }
 
@@ -200,6 +210,8 @@ private fun NewEntryPanel(
             onSubmit = ::submit,
             onCancel = onDismiss,
         )
+        // A directory has no category; a file picks one below its name.
+        if (!isFolder) CategoryChips(category, onSelect = { category = it })
         Spacer8()
         Text(
             stringResource(if (isFolder) Res.string.newfile_help_folder else Res.string.newfile_help_file),
@@ -342,6 +354,43 @@ private fun PackageChips(packages: List<PackageSegment>, selectedDir: String, on
         }
     }
     Spacer12()
+}
+
+/**
+ * The category chooser below a new file's name: one chip per pickable category, tinted with the
+ * category colour. Main is never offered — it is auto-assigned to the app's entry point (MainActivity.kt)
+ * by the inference rule, not chosen here.
+ */
+@Composable
+private fun CategoryChips(selected: FileCategory, onSelect: (FileCategory) -> Unit) {
+    val options = listOf(
+        FileCategory.None to Res.string.newfile_category_none,
+        FileCategory.Ui to Res.string.newfile_category_ui,
+        FileCategory.Engine to Res.string.newfile_category_engine,
+        FileCategory.Network to Res.string.newfile_category_network,
+    )
+    FieldLabel(stringResource(Res.string.newfile_category))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (category, label) ->
+            CategoryChip(category, stringResource(label), selected = category == selected, onClick = { onSelect(category) })
+        }
+    }
+    Spacer12()
+}
+
+@Composable
+private fun CategoryChip(category: FileCategory, label: String, selected: Boolean, onClick: () -> Unit) {
+    val color = FileCategoryColors.of(category, Ide.colors.isDark)
+    val fill = if (selected) color.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surfaceContainerHighest
+    val fg = if (selected) color else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        Modifier
+            .background(fill, RoundedCornerShape(Ca.radius.pill))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(label, color = fg, style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+    }
 }
 
 /** A kind offered in the typed-source dialog → the backend template it scaffolds. */

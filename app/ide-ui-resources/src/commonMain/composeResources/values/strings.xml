@@ -1454,6 +1454,11 @@ We never collect your code, file or project names, what you type, or anything th
     <string name="newfile_help_folder">Use / to nest folders.</string>
     <string name="newfile_help_file">Use / for nested folders. .java/.kt scaffold a class; .xml a root element; anything else is empty.</string>
     <string name="newfile_package">Package</string>
+    <string name="newfile_category">Category</string>
+    <string name="newfile_category_none">None</string>
+    <string name="newfile_category_ui">UI</string>
+    <string name="newfile_category_engine">Engine</string>
+    <string name="newfile_category_network">Network</string>
     <string name="newfile_kind">Kind</string>
     <string name="newfile_name">Name</string>
     <string name="newfile_kind_class">Class</string>

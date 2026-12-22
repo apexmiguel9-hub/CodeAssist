@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.text.TextRange
+import dev.ide.ui.backend.FileCategory
 import dev.ide.ui.backend.IdeBackend
 import dev.ide.ui.backend.NodeKind
 import dev.ide.ui.backend.defaultExpandedTreeIds
@@ -1926,9 +1927,16 @@ class IdeUiState(
     }
 
     /** Create a smart-scaffolded, nested-path-aware file under [dirPath] (off the main thread), refresh, and open. */
-    fun createFileSmart(dirPath: String, name: String) {
+    fun createFileSmart(dirPath: String, name: String, category: FileCategory = FileCategory.None) {
         scope.launch {
             val path = withContext(ioDispatcher) { backend.files.createFileSmart(dirPath, name) } ?: return@launch
+            withContext(ioDispatcher) {
+                // Record an explicit pick only when it differs from the inferred default; the entry point
+                // (MainActivity.kt) is Main by rule and never recorded, so inference stays lazy and an
+                // older project's files stay untouched until someone categorises one.
+                val inferred = backend.files.categoryFor(path)
+                if (inferred != FileCategory.Main && category != inferred) backend.files.setCategory(path, category)
+            }
             loadTree()
             openSuspend(path, name.substringAfterLast('/').substringAfterLast('\\'))
         }

@@ -228,9 +228,9 @@ fun EditorScreen(
         NewEntryDialog(
             request = newEntry,
             onDismiss = { newEntry = null },
-            onCreate = { dir, name, kind ->
+            onCreate = { dir, name, kind, category ->
                 when (kind) {
-                    NewEntryKind.File -> state.createFileSmart(dir, name)
+                    NewEntryKind.File -> state.createFileSmart(dir, name, category)
                     NewEntryKind.Folder -> state.createDirectory(dir, name)
                 }
             },
