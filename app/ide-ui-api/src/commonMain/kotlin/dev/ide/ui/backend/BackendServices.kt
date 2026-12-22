@@ -50,6 +50,20 @@ interface FileService {
     /** Create `[parentPath]/[name]` (intermediate dirs included). Bumps [fileSystemEpoch]. */
     fun createDirectory(parentPath: String, name: String): String? = null
 
+    /**
+     * The file's IDE category: its recorded choice (`.platform/file-categories.json`), else the
+     * rule-inferred default — [FileCategory.Main] for the app's entry point, [FileCategory.None]
+     * otherwise. Inference never persists, so an older project records nothing until a file is
+     * explicitly categorised. The default keeps every mode available, as before categories existed.
+     */
+    fun categoryFor(path: String): FileCategory = FileCategory.None
+
+    /** Record [path]'s category — an explicit choice — so it survives restarts. */
+    fun setCategory(path: String, category: FileCategory) {}
+
+    /** Forget [path]'s recorded category, back to the inferred default. */
+    fun clearCategory(path: String) {}
+
     /** Delete a file or directory/package (recursively). Bumps [fileSystemEpoch]. */
     fun deletePath(path: String): Boolean = false
 

@@ -6,6 +6,7 @@ import dev.ide.model.ContentRole
 import dev.ide.model.PlatformKind
 import dev.ide.model.IconTarget
 import dev.ide.model.Module
+import dev.ide.ui.backend.FileCategory
 import dev.ide.ui.backend.FileService
 import dev.ide.ui.backend.NodeKind
 import dev.ide.ui.backend.PackageSegment
@@ -41,6 +42,20 @@ private const val MAX_TEXT_BYTES = 5_000_000L
 internal class FileBackend(private val ctx: BackendContext) : FileService {
 
     override val fileSystemEpoch: StateFlow<Int> get() = ctx.fileSystemEpoch
+
+    // Per-file categories live in `.platform/file-categories.json`; the store reads the project root per
+    // call, so a project moving — or none open yet — needs nothing rebuilt. Inference never writes.
+    private val categories = FileCategoryStore { ctx.servicesOrNull?.workspaceRoot }
+
+    override fun categoryFor(path: String): FileCategory = categories.categoryFor(path)
+
+    override fun setCategory(path: String, category: FileCategory) {
+        categories.setCategory(path, category)
+    }
+
+    override fun clearCategory(path: String) {
+        categories.clearCategory(path)
+    }
 
     override fun fileTree(mode: TreeViewMode): TreeNode {
         // Picker-safe: with no project open (the lazy-start path), the engine-backed tree builders would hit
