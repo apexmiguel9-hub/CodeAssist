@@ -1363,6 +1363,9 @@ private fun EditorTab(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             )
+            // The file's category badge (None badges nothing), so a tab says at a glance whether it is
+            // the entry point, UI, engine, network, or uncategorised.
+            CategoryBadge(file.category, Modifier.padding(start = 6.dp))
             TabStatusDot(file, active, backend)
             Box(
                 Modifier.padding(start = 8.dp).size(16.dp).clickable { onClose() },

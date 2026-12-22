@@ -4,6 +4,7 @@ import dev.ide.ui.backend.FileCategory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import kotlin.jvm.Volatile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -17,6 +18,11 @@ import kotlinx.serialization.json.contentOrNull
  * never writes, so opening an older project records nothing until the user explicitly categorises a
  * file.
  *
+ * The parsed record is cached so the file tree (one category per node) and the view-mode gate never
+ * re-read the file per call; [save] and a project-root change invalidate it. The cache is a `@Volatile`
+ * reference to an immutable map, so concurrent readers never observe a torn state and a redundant
+ * load is harmless.
+ *
  * @param workspaceRoot the project root, read per call (a project can move or be none while a tree is
  *   still being built); null disables persistence, and every read then falls back to [inferRule].
  */
@@ -24,11 +30,22 @@ internal class FileCategoryStore(private val workspaceRoot: () -> Path?) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val categoriesFile: Path? get() = workspaceRoot()?.resolve(FILE_NAME)
+    @Volatile private var cache: Map<String, String>? = null
+    @Volatile private var cachedRoot: Path? = null
 
-    /** The recorded project-relative path → category id map; empty when nothing readable is stored. */
-    private fun load(): Map<String, String> {
-        val file = categoriesFile ?: return emptyMap()
+    /** The recorded map for the current root: the cache when it is valid, else a fresh read. */
+    private fun currentMap(): Map<String, String> {
+        val root = workspaceRoot()
+        val cached = cache
+        if (cached != null && cachedRoot == root) return cached
+        val loaded = loadFrom(root)
+        cache = loaded
+        cachedRoot = root
+        return loaded
+    }
+
+    private fun loadFrom(root: Path?): Map<String, String> {
+        val file = root?.resolve(FILE_NAME) ?: return emptyMap()
         return runCatching {
             val obj = json.decodeFromString(JsonObject.serializer(), file.toFile().readText())
             obj.entries.mapNotNull { (path, id) -> (id as? JsonPrimitive)?.contentOrNull?.let { path to it } }.toMap()
@@ -36,11 +53,14 @@ internal class FileCategoryStore(private val workspaceRoot: () -> Path?) {
     }
 
     private fun save(map: Map<String, String>) {
-        val file = categoriesFile ?: return
+        val root = workspaceRoot() ?: return
+        val file = root.resolve(FILE_NAME)
         runCatching {
             Files.createDirectories(file.parent)
             val obj = JsonObject(map.mapValues { (_, id) -> JsonPrimitive(id) })
             file.toFile().writeText(json.encodeToString(JsonObject.serializer(), obj))
+            cache = map
+            cachedRoot = root
         }
     }
 
@@ -50,14 +70,14 @@ internal class FileCategoryStore(private val workspaceRoot: () -> Path?) {
      */
     fun categoryFor(path: String): FileCategory {
         val relative = relativize(path) ?: return inferRule(path)
-        val id = load()[relative] ?: return inferRule(path)
+        val id = currentMap()[relative] ?: return inferRule(path)
         return FileCategory.fromId(id) ?: FileCategory.None
     }
 
     /** Record [path]'s category — an explicit choice — overwriting any previous one. */
     fun setCategory(path: String, category: FileCategory) {
         val relative = relativize(path) ?: return
-        val map = load().toMutableMap()
+        val map = currentMap().toMutableMap()
         map[relative] = category.id
         save(map)
     }
@@ -65,7 +85,7 @@ internal class FileCategoryStore(private val workspaceRoot: () -> Path?) {
     /** Drop [path]'s recorded category, back to [inferRule]. */
     fun clearCategory(path: String) {
         val relative = relativize(path) ?: return
-        val map = load().toMutableMap()
+        val map = currentMap().toMutableMap()
         if (map.remove(relative) != null) save(map)
     }
 

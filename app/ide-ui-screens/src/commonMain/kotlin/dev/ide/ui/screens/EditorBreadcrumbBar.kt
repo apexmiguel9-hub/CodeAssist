@@ -30,6 +30,7 @@ import dev.ide.ui.IdeUiState
 import dev.ide.ui.LeftPanelId
 import dev.ide.ui.OpenFile
 import dev.ide.ui.components.Breadcrumb
+import dev.ide.ui.components.CategoryBadge
 import dev.ide.ui.ext.EditorPreviewRegistry
 import dev.ide.ui.ext.EditorViewModeContribution
 import dev.ide.ui.ext.ViewModeRegistry
@@ -93,6 +94,8 @@ internal fun BreadcrumbBar(
         }
         // Tapping the location line opens the Structure panel in the left sidebar (IntelliJ-style outline).
         Box(Modifier.weight(1f).clickable { state.selectLeftPanel(LeftPanelId.STRUCTURE) }) { Breadcrumb(crumbs) }
+        // The active file's category badge, beside the breadcrumb's filename (None badges nothing).
+        CategoryBadge(active.category)
         ActiveViewModeToggle(state, active, hasPreview)
     }
 }

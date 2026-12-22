@@ -180,6 +180,9 @@ class OpenFile(
         ViewModeRegistry.defaultFor(path)?.let { EditorViewMode(it.id) }
             ?: if (previewKindOf(path) == PreviewKind.BITMAP) EditorViewMode.Preview else EditorViewMode.Text,
     )
+    /** The file's IDE category — badged beside the tab and in the breadcrumb. Set when the file opens
+     *  and refreshed on re-categorisation; [FileCategory.None] badges nothing. */
+    var category by mutableStateOf(FileCategory.None)
     /** Which `@Preview` composable the Compose preview should render — set when the user taps a preview
      *  gutter icon next to a specific function. Null falls back to the file's first `@Preview`. */
     var previewTarget by mutableStateOf<String?>(null)
@@ -1145,13 +1148,28 @@ class IdeUiState(
             active?.let { if (syncTabsFromDisk(listOf(it))) analysisEpoch++ }
             return
         }
-        val text = withContext(ioDispatcher) { backend.files.readFile(path) }
+        val (text, category) = withContext(ioDispatcher) { backend.files.readFile(path) to backend.files.categoryFor(path) }
         // A second tap on the same row may have opened it while we were reading — focus it, don't duplicate.
         if (focusOpenTab(path)) return
         backend.editor.documentLoaded(path, text)
-        openFiles.add(OpenFile(path, name, text))
+        openFiles.add(OpenFile(path, name, text).also { it.category = category })
         activeIndex = openFiles.lastIndex
         backend.editor.onFileOpened(path) // a genuinely new tab (focus path returned above), for plugin events
+    }
+
+    /**
+     * Re-categorise [path]: record the explicit choice and refresh any open tab's badge, so the tree and
+     * the tab strip update without a reopen. The entry point (MainActivity.kt) is Main by rule and is
+     * never recorded, so categorising it away from its inferred default leaves the record untouched.
+     */
+    fun setFileCategory(path: String, category: FileCategory) {
+        scope.launch {
+            withContext(ioDispatcher) {
+                val inferred = backend.files.categoryFor(path)
+                if (inferred != FileCategory.Main) backend.files.setCategory(path, category)
+            }
+            openFiles.firstOrNull { it.path == path }?.category = category
+        }
     }
 
     /** Focus the already-open tab for [path] if there is one; returns true when it existed. */

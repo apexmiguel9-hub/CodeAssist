@@ -1031,6 +1031,8 @@ private fun TreeRowContent(
                     modifier = Modifier.weight(1f),
                 )
             }
+            // A file's category badge (None composes nothing), trailing the name in the row.
+            if (node.kind == NodeKind.File) CategoryBadge(node.category, Modifier.padding(start = 4.dp))
             when {
                 node.kind == NodeKind.Module && hovered ->
                     Row(

@@ -582,6 +582,8 @@ internal class FileBackend(private val ctx: BackendContext) : FileService {
             // class/file alongside it (created in the same package).
             sourceRootPath = sourceRoot?.toString(),
             aidlRootPath = aidlRoot?.toString(),
+            // The tree badges a file's category; the store caches the record, so this is a lookup per node.
+            category = categories.categoryFor(file.toString()),
         )
     }
 

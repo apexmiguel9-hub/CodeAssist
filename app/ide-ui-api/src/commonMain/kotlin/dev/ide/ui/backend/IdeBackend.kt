@@ -1693,6 +1693,11 @@ data class TreeNode(
      * it) so it reads as generated-not-source. Null = the default appearance.
      */
     val styleHint: String? = null,
+    /**
+     * The file's IDE category (file nodes only) — badged beside the name in the tree. Resolved by the
+     * backend from the recorded category or the inference rule; [FileCategory.None] badges nothing.
+     */
+    val category: FileCategory = FileCategory.None,
 )
 
 /**
