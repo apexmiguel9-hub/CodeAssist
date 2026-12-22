@@ -1,5 +1,7 @@
 package dev.ide.android.voidx
 
+import dev.ide.ui.backend.FileCategorySource
+import dev.ide.ui.backend.servesVisualEditor
 import dev.ide.ui.ext.EditorViewModeContribution
 import dev.ide.ui.ext.UiContributionScope
 import dev.ide.ui.ext.UiPlugin
@@ -19,7 +21,11 @@ object VoidXUiPlugin : UiPlugin {
                 label = "VoidX",
                 iconId = "sparkle",
                 order = 100,
-                appliesTo = { true },
+                // VoidX serves the visual categories and the uncategorised default; the entry point
+                // (Main) and Network (API/auth/DB code) stay in the code editor. The category comes
+                // from FileCategorySource — the backend's live lookup, or None before one is attached
+                // and for any file the project has not categorised — so the gate follows the file.
+                appliesTo = { path -> FileCategorySource.of(path).servesVisualEditor() },
                 isDefault = { false },
                 // Phase 4d Incremento A: the VoidX pane owns a SurfaceView with a real Vulkan
                 // surface. Keeping it in the persistent host layer (never disposed on Code <->

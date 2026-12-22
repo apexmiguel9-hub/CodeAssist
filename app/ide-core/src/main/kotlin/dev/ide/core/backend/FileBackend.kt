@@ -7,6 +7,7 @@ import dev.ide.model.PlatformKind
 import dev.ide.model.IconTarget
 import dev.ide.model.Module
 import dev.ide.ui.backend.FileCategory
+import dev.ide.ui.backend.FileCategorySource
 import dev.ide.ui.backend.FileService
 import dev.ide.ui.backend.NodeKind
 import dev.ide.ui.backend.PackageSegment
@@ -45,7 +46,11 @@ internal class FileBackend(private val ctx: BackendContext) : FileService {
 
     // Per-file categories live in `.platform/file-categories.json`; the store reads the project root per
     // call, so a project moving — or none open yet — needs nothing rebuilt. Inference never writes.
+    // The store is also the live source the view-mode gate reads through FileCategorySource (a mode's
+    // appliesTo runs with only a path, before any backend is reachable); the lookup stays bound to this
+    // store, which answers for whatever project root is current, so a project switch is never stale.
     private val categories = FileCategoryStore { ctx.servicesOrNull?.workspaceRoot }
+        .also { store -> FileCategorySource.set { path -> store.categoryFor(path) } }
 
     override fun categoryFor(path: String): FileCategory = categories.categoryFor(path)
 

@@ -755,6 +755,11 @@ Nunca recopilamos su código, nombres de archivos o proyectos, lo que escribe o 
     <string name="newfile_help_folder">Usa / para anidar carpetas.</string>
     <string name="newfile_help_file">Usa / para anidar carpetas. .java/.kt generan una clase; .xml un elemento raíz; cualquier otra cosa queda vacía.</string>
     <string name="newfile_package">Paquete</string>
+    <string name="newfile_category">Categoría</string>
+    <string name="newfile_category_none">Ninguno</string>
+    <string name="newfile_category_ui">UI</string>
+    <string name="newfile_category_engine">Motor</string>
+    <string name="newfile_category_network">Red</string>
     <string name="newfile_kind">Tipo</string>
     <string name="newfile_name">Nombre</string>
     <string name="newfile_kind_class">Clase</string>
