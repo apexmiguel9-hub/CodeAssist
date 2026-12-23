@@ -53,6 +53,11 @@ import dev.ide.ui.generated.resources.add
 import dev.ide.ui.generated.resources.cancel
 import dev.ide.ui.generated.resources.create
 import dev.ide.ui.generated.resources.newfile_add_source_root
+import dev.ide.ui.generated.resources.newfile_category
+import dev.ide.ui.generated.resources.newfile_category_engine
+import dev.ide.ui.generated.resources.newfile_category_network
+import dev.ide.ui.generated.resources.newfile_category_none
+import dev.ide.ui.generated.resources.newfile_category_ui
 import dev.ide.ui.generated.resources.newfile_created_at
 import dev.ide.ui.generated.resources.newfile_custom_folder_hint
 import dev.ide.ui.generated.resources.newfile_file_name
