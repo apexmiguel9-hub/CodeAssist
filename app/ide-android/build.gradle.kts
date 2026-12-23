@@ -820,6 +820,18 @@ android {
     // the release build is left unsigned — fine for Play, which re-signs with the managed app key (you
     // upload an AAB signed with your upload key). See keystore.properties.example.
     signingConfigs {
+        // Fixed debug signing key (committed, debug-only): every debug/profile APK — local or CI —
+        // carries the SAME signature, so `adb install -r` updates in place instead of demanding an
+        // uninstall each time a build lands on a fresh machine (GitHub runners would otherwise
+        // generate a throwaway ~/.android/debug.keystore per job). Credentials are debug-only and
+        // intentionally public; this key signs test builds and nothing else. Release keeps the
+        // keystore.properties/upload-key path below, untouched.
+        getByName("debug") {
+            storeFile = rootProject.file("app/ide-android/debug-signing.p12")
+            storePassword = "codeassist-debug"
+            keyAlias = "codeassist-debug"
+            keyPassword = "codeassist-debug"
+        }
         val keystoreProps = Properties().apply {
             val f = rootProject.file("keystore.properties")
             if (f.exists()) f.inputStream().use { load(it) }
