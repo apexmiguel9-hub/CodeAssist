@@ -31,11 +31,11 @@ enum class FileCategory(val id: String, val label: String) {
 
 /**
  * Whether a file of this category gets the visual editor (VoidX): the uncategorised default and the
- * visual categories (UI, Engine) do; the app's entry point (Main — a scoped essential mode) and
- * Network (API, auth and database code) stay in the code editor. Pure and here, beside the enum, so
- * the gate is unit-testable on any platform without a backend.
+ * visual interface category (Ui) do; Engine, the app's entry point (Main — a scoped essential mode)
+ * and Network (API, auth and database code) stay in the code editor. Pure and here, beside the enum,
+ * so the gate is unit-testable on any platform without a backend.
  */
 fun FileCategory.servesVisualEditor(): Boolean = when (this) {
-    FileCategory.None, FileCategory.Ui, FileCategory.Engine -> true
-    FileCategory.Main, FileCategory.Network -> false
+    FileCategory.None, FileCategory.Ui -> true
+    FileCategory.Engine, FileCategory.Main, FileCategory.Network -> false
 }

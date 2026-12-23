@@ -21,10 +21,11 @@ object VoidXUiPlugin : UiPlugin {
                 label = "VoidX",
                 iconId = "sparkle",
                 order = 100,
-                // VoidX serves the visual categories and the uncategorised default; the entry point
-                // (Main) and Network (API/auth/DB code) stay in the code editor. The category comes
-                // from FileCategorySource — the backend's live lookup, or None before one is attached
-                // and for any file the project has not categorised — so the gate follows the file.
+                // VoidX serves the visual interface category and the uncategorised default; Engine,
+                // the entry point (Main) and Network (API/auth/DB code) stay in the code editor.
+                // The category comes from FileCategorySource — the backend's live lookup, or None
+                // before one is attached and for any file the project has not categorised — so the
+                // gate follows the file.
                 appliesTo = { path -> FileCategorySource.of(path).servesVisualEditor() },
                 isDefault = { false },
                 // Phase 4d Incremento A: the VoidX pane owns a SurfaceView with a real Vulkan
