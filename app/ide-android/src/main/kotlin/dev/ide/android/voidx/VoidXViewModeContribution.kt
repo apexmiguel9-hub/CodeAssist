@@ -19,7 +19,8 @@ object VoidXUiPlugin : UiPlugin {
             EditorViewModeContribution(
                 id = "voidx",
                 label = "VoidX",
-                iconId = "sparkle",
+                // The VX monogram (CaIcons.voidx), not the shared "sparkle" AI/chat glyph.
+                iconId = "voidx",
                 order = 100,
                 // VoidX serves the visual interface category and the uncategorised default; Engine,
                 // the entry point (Main) and Network (API/auth/DB code) stay in the code editor.
